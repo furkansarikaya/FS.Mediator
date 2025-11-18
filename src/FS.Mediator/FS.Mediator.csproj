@@ -2,14 +2,14 @@
 
     <PropertyGroup>
         <!-- Target Framework Configuration -->
-        <TargetFramework>net9.0</TargetFramework>
+        <TargetFramework>net10.0</TargetFramework>
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
         <LangVersion>latest</LangVersion>
 
         <!-- Package Information -->
         <PackageId>FS.Mediator</PackageId>
-        <Version>9.0.2</Version>
+        <Version>10.0.0</Version>
         <Authors>Furkan Sarıkaya</Authors>
         <Company>Furkan Sarıkaya</Company>
         <Product>FS.Mediator</Product>
@@ -68,8 +68,8 @@
 
     <!-- Package Dependencies -->
     <ItemGroup>
-        <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="9.0.0" />
-        <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="9.0.0" />
+        <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.0" />
+        <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.0" />
     </ItemGroup>
 
     <!-- Include README in package -->
@@ -85,7 +85,7 @@
     <!-- Analyzer and Code Quality -->
     <ItemGroup>
         <PackageReference Include="Microsoft.CodeAnalysis.Analyzers" Version="4.14.0" PrivateAssets="all" />
-        <PackageReference Include="Microsoft.CodeAnalysis.NetAnalyzers" Version="9.0.0" PrivateAssets="all" />
+        <PackageReference Include="Microsoft.CodeAnalysis.NetAnalyzers" Version="10.0.100" PrivateAssets="all" />
     </ItemGroup>
 
     <!-- Development Dependencies (not included in package) -->

@@ -108,18 +108,12 @@ public class Mediator(ServiceFactory serviceFactory, ServiceFactoryCollection se
     public async Task PublishAsync(object notification, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(notification);
-        
-        // Verify that the notification implements INotification
-        if (notification is not INotification notificationInstance)
-        {
-            throw new ArgumentException($"Notification of type '{notification.GetType().Name}' must implement INotification interface.", nameof(notification));
-        }
-        
+    
         var notificationType = notification.GetType();
         var handlerType = typeof(INotificationHandler<>).MakeGenericType(notificationType);
 
         var handlers = serviceFactoryCollection(handlerType).ToList();
-        
+    
         if (handlers.Count == 0)
         {
             // Optionally, you can choose to throw an exception or just log a warning
@@ -128,7 +122,7 @@ public class Mediator(ServiceFactory serviceFactory, ServiceFactoryCollection se
         }
 
         var tasks = new List<Task>();
-        
+    
         foreach (var handler in handlers)
         {
             // Use reflection to call HandleAsync method on each handler
@@ -140,7 +134,7 @@ public class Mediator(ServiceFactory serviceFactory, ServiceFactoryCollection se
                 tasks.Add(task);
             }
         }
-        
+    
         await Task.WhenAll(tasks);
     }
 
