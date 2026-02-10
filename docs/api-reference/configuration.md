@@ -112,6 +112,43 @@ else
 | EnableDiagnostics | bool | false | Enable diagnostic endpoints |
 | BehaviorTimeout | TimeSpan | 5s | Maximum behavior execution time |
 
+## Validation Options
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| ThrowOnError | bool | true | Throw `ValidationException` when Error-level failures exist |
+
+See the [Validation Guide](../configuration/validation.md) for details.
+
+## ExceptionHandlingOptions
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| RethrowUnhandled | bool | true | Rethrow exceptions without a matching handler |
+| LogHandled | bool | true | Log handled exceptions |
+| LogLevel | LogLevel | Warning | Log level for handled exceptions |
+| IncludeRequestInLog | bool | false | Serialize the request into log messages |
+
+See the [Exception Handling Guide](../configuration/exception-handling.md) for details.
+
+## TimeoutOptions
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| DefaultTimeout | TimeSpan | 30s | Timeout applied to all requests unless overridden |
+
+**TimeoutPreset values**: QuickResponse (5s), ExternalApi (15s), Standard (30s), LongRunning (2m), Batch (10m)
+
+See the [Timeout Guide](../configuration/timeout.md) for details.
+
+## ProcessorOptions
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| IsolatePostProcessorExceptions | bool | false | Log and swallow post-processor exceptions instead of propagating |
+
+See the [Pre/Post Processor Guide](../configuration/processors.md) for details.
+
 ## Troubleshooting
 
 ### Common Issues

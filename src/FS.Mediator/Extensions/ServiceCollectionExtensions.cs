@@ -28,7 +28,20 @@ using FS.Mediator.Features.Retry.Behaviors;
 using FS.Mediator.Features.Retry.Behaviors.Streaming;
 using FS.Mediator.Features.Retry.Models.Enums;
 using FS.Mediator.Features.Retry.Models.Options;
+using FS.Mediator.Features.ExceptionHandling.Behaviors;
+using FS.Mediator.Features.ExceptionHandling.Behaviors.Streaming;
+using FS.Mediator.Features.ExceptionHandling.Core;
+using FS.Mediator.Features.ExceptionHandling.Models.Options;
+using FS.Mediator.Features.Processing.Behaviors;
+using FS.Mediator.Features.Processing.Core;
 using FS.Mediator.Features.StreamHandling.Core;
+using FS.Mediator.Features.Timeout.Behaviors;
+using FS.Mediator.Features.Timeout.Behaviors.Streaming;
+using FS.Mediator.Features.Timeout.Models.Enums;
+using FS.Mediator.Features.Timeout.Models.Options;
+using FS.Mediator.Features.Validation.Behaviors;
+using FS.Mediator.Features.Validation.Behaviors.Streaming;
+using FS.Mediator.Features.Validation.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -61,9 +74,12 @@ public static class ServiceCollectionExtensions
         services.TryAddScoped<ServiceFactoryCollection>(provider => 
             serviceType => provider.GetServices(serviceType)!);
 
-        // Register handlers and interceptors
+        // Register handlers, interceptors, and cross-cutting concern implementations
         RegisterHandlers(services, assemblies);
         RegisterInterceptors(services, assemblies);
+        RegisterValidators(services, assemblies);
+        RegisterExceptionHandlers(services, assemblies);
+        RegisterProcessors(services, assemblies);
 
         return services;
     }
@@ -1027,6 +1043,305 @@ public static class ServiceCollectionExtensions
 
     #endregion
 
+    #region Validation Behaviors
+
+    /// <summary>
+    /// Adds request validation behavior to the pipeline.
+    ///
+    /// Validation is like a customs checkpoint for your requests. Before any request
+    /// reaches its handler, all registered <see cref="IValidator{TRequest}"/> implementations
+    /// are executed to ensure the request meets your application's rules.
+    ///
+    /// The validation behavior:
+    /// - Discovers all validators for the request type via DI
+    /// - Executes all validators in parallel for maximum performance
+    /// - Collects failures and applies severity-based handling:
+    ///   * Error → throws ValidationException (request blocked)
+    ///   * Warning → logged at Warning level (request continues)
+    ///   * Info → logged at Debug level (request continues)
+    /// - Has zero overhead when no validators are registered
+    ///
+    /// This should be one of the first behaviors in the pipeline to reject
+    /// invalid requests before any business logic or external calls execute.
+    /// </summary>
+    /// <param name="services">The service collection to add the behavior to.</param>
+    /// <returns>The service collection for chaining.</returns>
+    public static IServiceCollection AddValidationBehavior(this IServiceCollection services)
+    {
+        return services.AddPipelineBehavior(typeof(ValidationBehavior<,>));
+    }
+
+    /// <summary>
+    /// Adds streaming request validation behavior to the pipeline.
+    ///
+    /// This is the streaming counterpart to <see cref="AddValidationBehavior"/>.
+    /// It validates the streaming request once before the stream starts producing data,
+    /// ensuring invalid requests never begin streaming (saving resources and providing
+    /// immediate error feedback).
+    ///
+    /// Unlike other streaming behaviors, this does NOT use the Channel-based pattern
+    /// because validation is a pure pre-check that completes before any items flow.
+    /// </summary>
+    /// <param name="services">The service collection to add the behavior to.</param>
+    /// <returns>The service collection for chaining.</returns>
+    public static IServiceCollection AddStreamingValidationBehavior(this IServiceCollection services)
+    {
+        return services.AddStreamingPipelineBehavior(typeof(StreamingValidationBehavior<,>));
+    }
+
+    #endregion
+
+    #region Exception Handling Behaviors
+
+    /// <summary>
+    /// Adds centralized exception handling behavior to the pipeline.
+    ///
+    /// Think of this as your application's emergency response system. When a request
+    /// handler throws an exception, this behavior:
+    /// 1. Identifies the exception type
+    /// 2. Resolves the most specific registered handler (walks the type hierarchy)
+    /// 3. Gives the handler a chance to provide a recovery response
+    /// 4. Returns the recovery response, or rethrows based on configuration
+    ///
+    /// This is particularly powerful for:
+    /// - Returning cached data when a live service fails
+    /// - Converting infrastructure exceptions to user-friendly responses
+    /// - Implementing graceful degradation strategies
+    /// - Centralizing exception logging and monitoring
+    /// </summary>
+    /// <param name="services">The service collection to add the behavior to.</param>
+    /// <param name="configureOptions">Optional configuration to control rethrow and logging behavior.</param>
+    /// <returns>The service collection for chaining.</returns>
+    public static IServiceCollection AddExceptionHandlingBehavior(this IServiceCollection services,
+        Action<ExceptionHandlingOptions>? configureOptions = null)
+    {
+        var options = new ExceptionHandlingOptions();
+        configureOptions?.Invoke(options);
+
+        services.AddSingleton(options);
+        return services.AddPipelineBehavior(typeof(ExceptionHandlingBehavior<,>));
+    }
+
+    /// <summary>
+    /// Adds streaming exception handling behavior to the pipeline.
+    ///
+    /// This is the streaming counterpart to <see cref="AddExceptionHandlingBehavior"/>.
+    /// It uses the Channel-based pattern to safely catch exceptions during stream
+    /// enumeration and invoke registered exception handlers for side effects
+    /// (logging, alerting, cleanup).
+    ///
+    /// Items already yielded before the exception are preserved and delivered
+    /// to the consumer. The exception is evaluated after the channel drains.
+    /// </summary>
+    /// <param name="services">The service collection to add the behavior to.</param>
+    /// <param name="configureOptions">Optional configuration to control rethrow and logging behavior.</param>
+    /// <returns>The service collection for chaining.</returns>
+    public static IServiceCollection AddStreamingExceptionHandlingBehavior(this IServiceCollection services,
+        Action<ExceptionHandlingOptions>? configureOptions = null)
+    {
+        var options = new ExceptionHandlingOptions();
+        configureOptions?.Invoke(options);
+
+        services.AddSingleton(options);
+        return services.AddStreamingPipelineBehavior(typeof(StreamingExceptionHandlingBehavior<,>));
+    }
+
+    #endregion
+
+    #region Timeout Behaviors
+
+    /// <summary>
+    /// Adds timeout enforcement behavior to the pipeline.
+    ///
+    /// Think of this as a chess clock for your requests. Each request gets a fixed
+    /// amount of time to complete, and when the clock runs out, the request is
+    /// cancelled with a <see cref="Timeout.Exceptions.MediatorTimeoutException"/>
+    /// that includes the request type and configured timeout for diagnostics.
+    ///
+    /// The behavior uses <see cref="CancellationTokenSource.CreateLinkedTokenSource"/>
+    /// to combine the caller's cancellation with the timeout, ensuring both are respected.
+    /// Only timeout-caused cancellations are wrapped; caller-initiated cancellations
+    /// propagate as normal <see cref="OperationCanceledException"/>.
+    ///
+    /// This protects against:
+    /// - Runaway database queries that hold connections indefinitely
+    /// - External API calls that hang due to network issues
+    /// - Deadlocked operations that block forever
+    /// - Resource exhaustion from accumulated slow operations
+    /// </summary>
+    /// <param name="services">The service collection to add the behavior to.</param>
+    /// <param name="configureOptions">Optional configuration to set the timeout duration. Default is 30 seconds.</param>
+    /// <returns>The service collection for chaining.</returns>
+    public static IServiceCollection AddTimeoutBehavior(this IServiceCollection services,
+        Action<TimeoutOptions>? configureOptions = null)
+    {
+        var options = new TimeoutOptions();
+        configureOptions?.Invoke(options);
+
+        services.AddSingleton(options);
+        return services.AddPipelineBehavior(typeof(TimeoutBehavior<,>));
+    }
+
+    /// <summary>
+    /// Adds timeout enforcement behavior with a predefined configuration for common scenarios.
+    /// These presets provide battle-tested timeout values optimized for different operation types,
+    /// saving you from having to research appropriate timeout values for each scenario.
+    ///
+    /// Available presets:
+    /// - QuickResponse (5s): Cache lookups, simple CRUD reads
+    /// - Standard (30s): Database queries, typical API calls
+    /// - LongRunning (2min): Report generation, file processing
+    /// - Batch (10min): Data migrations, bulk operations
+    /// - ExternalApi (15s): Third-party API calls, microservice communication
+    /// </summary>
+    /// <param name="services">The service collection to add the behavior to.</param>
+    /// <param name="preset">The preset configuration to use.</param>
+    /// <returns>The service collection for chaining.</returns>
+    public static IServiceCollection AddTimeoutBehavior(this IServiceCollection services, TimeoutPreset preset)
+    {
+        return preset switch
+        {
+            TimeoutPreset.QuickResponse => services.AddTimeoutBehavior(options =>
+            {
+                options.DefaultTimeout = TimeSpan.FromSeconds(5);
+            }),
+
+            TimeoutPreset.Standard => services.AddTimeoutBehavior(options =>
+            {
+                options.DefaultTimeout = TimeSpan.FromSeconds(30);
+            }),
+
+            TimeoutPreset.LongRunning => services.AddTimeoutBehavior(options =>
+            {
+                options.DefaultTimeout = TimeSpan.FromMinutes(2);
+            }),
+
+            TimeoutPreset.Batch => services.AddTimeoutBehavior(options =>
+            {
+                options.DefaultTimeout = TimeSpan.FromMinutes(10);
+            }),
+
+            TimeoutPreset.ExternalApi => services.AddTimeoutBehavior(options =>
+            {
+                options.DefaultTimeout = TimeSpan.FromSeconds(15);
+            }),
+
+            _ => services.AddTimeoutBehavior()
+        };
+    }
+
+    /// <summary>
+    /// Adds streaming timeout enforcement behavior to the pipeline.
+    ///
+    /// This is the streaming counterpart to <see cref="AddTimeoutBehavior(IServiceCollection, Action{TimeoutOptions}?)"/>.
+    /// The timeout covers the entire stream duration from the moment enumeration begins
+    /// until the last item is yielded. Uses the Channel-based pattern with a linked
+    /// <see cref="CancellationTokenSource"/> passed to the background producer task.
+    ///
+    /// This protects against streams that produce data indefinitely, slow producers
+    /// that drip-feed items but never finish, and hung connections to external data sources.
+    /// </summary>
+    /// <param name="services">The service collection to add the behavior to.</param>
+    /// <param name="configureOptions">Optional configuration to set the timeout duration. Default is 30 seconds.</param>
+    /// <returns>The service collection for chaining.</returns>
+    public static IServiceCollection AddStreamingTimeoutBehavior(this IServiceCollection services,
+        Action<TimeoutOptions>? configureOptions = null)
+    {
+        var options = new TimeoutOptions();
+        configureOptions?.Invoke(options);
+
+        services.AddSingleton(options);
+        return services.AddStreamingPipelineBehavior(typeof(StreamingTimeoutBehavior<,>));
+    }
+
+    /// <summary>
+    /// Adds streaming timeout enforcement behavior with a predefined configuration.
+    /// Uses the same presets as the regular timeout behavior.
+    /// </summary>
+    /// <param name="services">The service collection to add the behavior to.</param>
+    /// <param name="preset">The preset configuration to use.</param>
+    /// <returns>The service collection for chaining.</returns>
+    public static IServiceCollection AddStreamingTimeoutBehavior(this IServiceCollection services, TimeoutPreset preset)
+    {
+        return preset switch
+        {
+            TimeoutPreset.QuickResponse => services.AddStreamingTimeoutBehavior(options =>
+            {
+                options.DefaultTimeout = TimeSpan.FromSeconds(5);
+            }),
+
+            TimeoutPreset.Standard => services.AddStreamingTimeoutBehavior(options =>
+            {
+                options.DefaultTimeout = TimeSpan.FromSeconds(30);
+            }),
+
+            TimeoutPreset.LongRunning => services.AddStreamingTimeoutBehavior(options =>
+            {
+                options.DefaultTimeout = TimeSpan.FromMinutes(2);
+            }),
+
+            TimeoutPreset.Batch => services.AddStreamingTimeoutBehavior(options =>
+            {
+                options.DefaultTimeout = TimeSpan.FromMinutes(10);
+            }),
+
+            TimeoutPreset.ExternalApi => services.AddStreamingTimeoutBehavior(options =>
+            {
+                options.DefaultTimeout = TimeSpan.FromSeconds(15);
+            }),
+
+            _ => services.AddStreamingTimeoutBehavior()
+        };
+    }
+
+    #endregion
+
+    #region Pre/Post Processing Behaviors
+
+    /// <summary>
+    /// Adds request pre-processor behavior to the pipeline.
+    ///
+    /// Pre-processors are like the preparation steps before a surgery. Before the handler
+    /// (surgeon) begins, each pre-processor ensures the environment is ready:
+    /// - Authorization checks are performed
+    /// - Request enrichment (correlation IDs, timestamps) is applied
+    /// - Input sanitization is completed
+    /// - Audit logging records the incoming request
+    ///
+    /// All registered <see cref="IRequestPreProcessor{TRequest}"/> implementations
+    /// are executed sequentially before the handler. If any pre-processor throws,
+    /// the handler is never reached. Zero overhead when none are registered.
+    /// </summary>
+    /// <param name="services">The service collection to add the behavior to.</param>
+    /// <returns>The service collection for chaining.</returns>
+    public static IServiceCollection AddRequestPreProcessorBehavior(this IServiceCollection services)
+    {
+        return services.AddPipelineBehavior(typeof(RequestPreProcessorBehavior<,>));
+    }
+
+    /// <summary>
+    /// Adds request post-processor behavior to the pipeline.
+    ///
+    /// Post-processors are like the post-game analysis after a match. After the handler
+    /// completes successfully, each post-processor observes the request and response:
+    /// - Audit logging records the outcome
+    /// - Cache population stores the response for future requests
+    /// - Notification dispatch triggers events based on the result
+    /// - Metrics collection records response characteristics
+    ///
+    /// Post-processors only run on success (exceptions skip post-processing).
+    /// Post-processor failures are logged but don't affect the response already
+    /// captured from the handler. Zero overhead when none are registered.
+    /// </summary>
+    /// <param name="services">The service collection to add the behavior to.</param>
+    /// <returns>The service collection for chaining.</returns>
+    public static IServiceCollection AddRequestPostProcessorBehavior(this IServiceCollection services)
+    {
+        return services.AddPipelineBehavior(typeof(RequestPostProcessorBehavior<,>));
+    }
+
+    #endregion
+
     #region Request/Response Interceptors
 
     /// <summary>
@@ -1269,11 +1584,94 @@ public static class ServiceCollectionExtensions
             .SelectMany(assembly => assembly.GetTypes())
             .Where(type => type is { IsClass: true, IsAbstract: false })
             .Where(type => type.GetInterfaces()
-                .Any(i => (i.IsGenericType && 
+                .Any(i => (i.IsGenericType &&
                           (i.GetGenericTypeDefinition() == typeof(IRequestInterceptor<,>) ||
                            i.GetGenericTypeDefinition() == typeof(IResponseInterceptor<,>))) ||
                          i == typeof(IGlobalRequestInterceptor) ||
                          i == typeof(IGlobalResponseInterceptor)));
+    }
+
+    /// <summary>
+    /// Scans assemblies for <see cref="IValidator{TRequest}"/> implementations
+    /// and registers them as Scoped services. This enables automatic discovery
+    /// of validators without manual registration for each request type.
+    /// </summary>
+    private static void RegisterValidators(IServiceCollection services, Assembly[] assemblies)
+    {
+        var validatorTypes = assemblies
+            .SelectMany(assembly => assembly.GetTypes())
+            .Where(type => type is { IsClass: true, IsAbstract: false })
+            .Where(type => type.GetInterfaces()
+                .Any(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IValidator<>)));
+
+        foreach (var validatorType in validatorTypes)
+        {
+            var interfaces = validatorType.GetInterfaces()
+                .Where(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IValidator<>))
+                .ToList();
+
+            foreach (var interfaceType in interfaces)
+            {
+                services.AddScoped(interfaceType, validatorType);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Scans assemblies for <see cref="IExceptionHandler{TRequest,TResponse,TException}"/>
+    /// implementations and registers them as Scoped services. This enables automatic
+    /// discovery of exception handlers for the centralized exception handling behavior.
+    /// </summary>
+    private static void RegisterExceptionHandlers(IServiceCollection services, Assembly[] assemblies)
+    {
+        var handlerTypes = assemblies
+            .SelectMany(assembly => assembly.GetTypes())
+            .Where(type => type is { IsClass: true, IsAbstract: false })
+            .Where(type => type.GetInterfaces()
+                .Any(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IExceptionHandler<,,>)));
+
+        foreach (var handlerType in handlerTypes)
+        {
+            var interfaces = handlerType.GetInterfaces()
+                .Where(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IExceptionHandler<,,>))
+                .ToList();
+
+            foreach (var interfaceType in interfaces)
+            {
+                services.AddScoped(interfaceType, handlerType);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Scans assemblies for <see cref="IRequestPreProcessor{TRequest}"/> and
+    /// <see cref="IRequestPostProcessor{TRequest,TResponse}"/> implementations
+    /// and registers them as Scoped services. This enables automatic discovery
+    /// of pre/post processors for the processing behaviors.
+    /// </summary>
+    private static void RegisterProcessors(IServiceCollection services, Assembly[] assemblies)
+    {
+        var processorTypes = assemblies
+            .SelectMany(assembly => assembly.GetTypes())
+            .Where(type => type is { IsClass: true, IsAbstract: false })
+            .Where(type => type.GetInterfaces()
+                .Any(i => i.IsGenericType &&
+                         (i.GetGenericTypeDefinition() == typeof(IRequestPreProcessor<>) ||
+                          i.GetGenericTypeDefinition() == typeof(IRequestPostProcessor<,>))));
+
+        foreach (var processorType in processorTypes)
+        {
+            var interfaces = processorType.GetInterfaces()
+                .Where(i => i.IsGenericType &&
+                           (i.GetGenericTypeDefinition() == typeof(IRequestPreProcessor<>) ||
+                            i.GetGenericTypeDefinition() == typeof(IRequestPostProcessor<,>)))
+                .ToList();
+
+            foreach (var interfaceType in interfaces)
+            {
+                services.AddScoped(interfaceType, processorType);
+            }
+        }
     }
 
     #endregion

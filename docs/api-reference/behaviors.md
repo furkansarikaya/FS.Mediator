@@ -163,6 +163,78 @@ builder.Services
     .AddTimingBehavior();    // 3. Times the whole process
 ```
 
+### 4. Validation Behavior
+
+**Purpose**: Validates requests before they reach the handler
+
+**Basic Usage**:
+```csharp
+builder.Services
+    .AddFSMediator()
+    .AddValidationBehavior();
+```
+
+**What You Get**:
+- Automatic discovery and execution of `IValidator<T>` implementations
+- Support for Error, Warning, and Info severity levels
+- Throws `ValidationException` for Error-level failures
+
+See the [Validation Guide](../configuration/validation.md) for details.
+
+### 5. Exception Handling Behavior
+
+**Purpose**: Routes handler exceptions to typed exception handlers
+
+**Basic Usage**:
+```csharp
+builder.Services
+    .AddFSMediator()
+    .AddExceptionHandlingBehavior();
+```
+
+**What You Get**:
+- Strongly-typed exception handling via `IExceptionHandler<TRequest, TResponse, TException>`
+- Type hierarchy resolution (most specific handler wins)
+- Configurable rethrow and logging behavior
+
+See the [Exception Handling Guide](../configuration/exception-handling.md) for details.
+
+### 6. Timeout Behavior
+
+**Purpose**: Enforces time limits on request execution
+
+**Basic Usage**:
+```csharp
+builder.Services
+    .AddFSMediator()
+    .AddTimeoutBehavior(TimeoutPreset.Standard);  // 30 seconds
+```
+
+**What You Get**:
+- Linked `CancellationTokenSource` with automatic cancellation
+- Named presets: QuickResponse (5s), ExternalApi (15s), Standard (30s), LongRunning (2m), Batch (10m)
+- Throws `MediatorTimeoutException` with elapsed time details
+
+See the [Timeout Guide](../configuration/timeout.md) for details.
+
+### 7. Pre/Post Processor Behavior
+
+**Purpose**: Runs hooks before and after handler execution
+
+**Basic Usage**:
+```csharp
+builder.Services
+    .AddFSMediator()
+    .AddProcessorBehavior();
+```
+
+**What You Get**:
+- `IRequestPreProcessor<T>` for authorization, enrichment, logging
+- `IRequestPostProcessor<T, T>` for audit trails, caching, notifications
+- Optional exception isolation for non-critical post-processors
+
+See the [Pre/Post Processor Guide](../configuration/processors.md) for details.
+
 ## Next Steps for Beginners
 
 1. Try adding basic behaviors to a test project

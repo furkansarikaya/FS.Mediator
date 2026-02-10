@@ -74,6 +74,10 @@ public class UsersController : ControllerBase
         return await _mediator.SendAsync(new GetUserQuery(id));
     }
 }
+
+// Minimal API
+app.MapGet("/users/{id}", async (int id, IMediator mediator) =>
+    await mediator.SendAsync(new GetUserQuery(id)));
 ```
 
 That's it! You now have a clean, decoupled architecture with powerful features ready to use.
@@ -148,6 +152,139 @@ builder.Services
     .AddStreamingResiliencePackage()                  // Complete streaming protection
     .AddStreamingBackpressureBehavior(BackpressurePreset.Analytics)  // Handle load spikes
     .AddStreamingHealthCheckBehavior(HealthCheckPreset.LongRunning); // Monitor health
+```
+
+### 5. Request Validation
+
+Validate requests before they reach your handlers using `IValidator<T>`. Validation runs automatically in the pipeline and throws `ValidationException` when rules fail:
+
+```csharp
+// Define validation rules
+public class CreateOrderCommandValidator : IValidator<CreateOrderCommand>
+{
+    public async Task<ValidationResult> ValidateAsync(CreateOrderCommand request, CancellationToken cancellationToken)
+    {
+        var errors = new List<ValidationError>();
+
+        if (string.IsNullOrWhiteSpace(request.CustomerName))
+            errors.Add(new ValidationError("CustomerName", "Customer name is required.", ValidationSeverity.Error));
+
+        if (request.Amount <= 0)
+            errors.Add(new ValidationError("Amount", "Amount must be greater than zero.", ValidationSeverity.Error));
+
+        if (request.Amount > 100_000)
+            errors.Add(new ValidationError("Amount", "Amount exceeds recommended limit.", ValidationSeverity.Warning));
+
+        return new ValidationResult(errors);
+    }
+}
+
+// Register validation behavior
+builder.Services
+    .AddFSMediator()
+    .AddValidationBehavior();  // Auto-discovers all IValidator<T> implementations
+```
+
+Validation severity levels allow fine-grained control:
+
+| Severity | Behavior |
+|----------|----------|
+| `Error` | Throws `ValidationException`, stops pipeline execution |
+| `Warning` | Logged but does not stop execution |
+| `Info` | Informational, captured in validation result |
+
+### 6. Centralized Exception Handling
+
+Handle exceptions consistently across your application with `IExceptionHandler<TRequest, TResponse, TException>`:
+
+```csharp
+// Handle specific exception types per request
+public class CreateOrderExceptionHandler
+    : IExceptionHandler<CreateOrderCommand, OrderResult, DbUpdateException>
+{
+    public async Task<OrderResult> HandleAsync(
+        CreateOrderCommand request,
+        DbUpdateException exception,
+        CancellationToken cancellationToken)
+    {
+        _logger.LogError(exception, "Failed to create order for customer {CustomerId}", request.CustomerId);
+
+        // Return a fallback response instead of letting the exception propagate
+        return new OrderResult(Id: 0, Total: 0, Error: "Order creation failed. Please try again.");
+    }
+}
+
+// Register exception handling behavior
+builder.Services
+    .AddFSMediator()
+    .AddExceptionHandlingBehavior(options =>
+    {
+        options.RethrowUnhandledExceptions = true;  // Rethrow exceptions without a matching handler
+    });
+```
+
+### 7. Timeout Management
+
+Prevent requests from running indefinitely with built-in timeout behavior and ready-made presets:
+
+```csharp
+// Use a preset
+builder.Services
+    .AddFSMediator()
+    .AddTimeoutBehavior(TimeoutPreset.Standard);
+
+// Or configure manually
+builder.Services
+    .AddFSMediator()
+    .AddTimeoutBehavior(options =>
+    {
+        options.DefaultTimeout = TimeSpan.FromSeconds(45);
+    });
+```
+
+Choose the right preset for your scenario:
+
+| Preset | Timeout | Use Case |
+|--------|---------|----------|
+| `QuickResponse` | 5s | Cache lookups, simple CRUD |
+| `Standard` | 30s | Database queries, API calls |
+| `LongRunning` | 2min | Reports, file processing |
+| `Batch` | 10min | Data migrations, bulk ops |
+| `ExternalApi` | 15s | Third-party API calls |
+
+### 8. Pre/Post Processors
+
+Execute logic before and after every request handler using `IRequestPreProcessor<TRequest>` and `IRequestPostProcessor<TRequest, TResponse>`:
+
+```csharp
+// Pre-processor: runs before the handler
+public class AuditPreProcessor : IRequestPreProcessor<CreateOrderCommand>
+{
+    public async Task ProcessAsync(CreateOrderCommand request, CancellationToken cancellationToken)
+    {
+        _logger.LogInformation("Creating order for customer {CustomerId}", request.CustomerId);
+        await _auditService.LogRequestAsync(request);
+    }
+}
+
+// Post-processor: runs after the handler
+public class OrderMetricsPostProcessor : IRequestPostProcessor<CreateOrderCommand, OrderResult>
+{
+    public async Task ProcessAsync(
+        CreateOrderCommand request,
+        OrderResult response,
+        CancellationToken cancellationToken)
+    {
+        _metrics.RecordOrderCreated(response.Total);
+        await _cacheService.InvalidateOrderCacheAsync(request.CustomerId);
+    }
+}
+
+// Register processor behaviors
+builder.Services
+    .AddFSMediator()
+    .AddRequestPreProcessorBehavior()     // Auto-discovers all IRequestPreProcessor<T> implementations
+    .AddRequestPostProcessorBehavior();   // Auto-discovers all IRequestPostProcessor<T, TResponse> implementations
 ```
 
 ## 📋 Comprehensive Examples
@@ -276,6 +413,81 @@ builder.Services
     // Resource management
     .AddResourceManagementBehavior(ResourceManagementPreset.Balanced);
 ```
+
+### Validation Configuration
+
+Configure request validation for both standard and streaming pipelines:
+
+```csharp
+builder.Services
+    .AddFSMediator()
+
+    // Standard request validation
+    .AddValidationBehavior()                          // Auto-discovers IValidator<T> implementations
+
+    // Streaming request validation
+    .AddStreamingValidationBehavior();                // Auto-discovers validators for stream requests
+```
+
+Auto-scan automatically registers all `IValidator<>` implementations found in the provided assemblies.
+
+### Exception Handling Configuration
+
+Configure centralized exception handling for consistent error management:
+
+```csharp
+builder.Services
+    .AddFSMediator()
+
+    // Standard exception handling
+    .AddExceptionHandlingBehavior(options =>
+    {
+        options.RethrowUnhandledExceptions = true;    // Rethrow when no matching handler is found
+    })
+
+    // Streaming exception handling
+    .AddStreamingExceptionHandlingBehavior();
+```
+
+Auto-scan automatically registers all `IExceptionHandler<,,>` implementations found in the provided assemblies.
+
+### Timeout Configuration
+
+Configure timeout behavior using presets or custom options:
+
+```csharp
+builder.Services
+    .AddFSMediator()
+
+    // Use a preset
+    .AddTimeoutBehavior(TimeoutPreset.Standard)
+
+    // Or configure manually
+    .AddTimeoutBehavior(options =>
+    {
+        options.DefaultTimeout = TimeSpan.FromSeconds(45);
+    })
+
+    // Streaming timeout
+    .AddStreamingTimeoutBehavior();
+```
+
+### Pre/Post Processor Configuration
+
+Register request pre-processors and post-processors:
+
+```csharp
+builder.Services
+    .AddFSMediator()
+
+    // Pre-processors run before the handler
+    .AddRequestPreProcessorBehavior()                 // Auto-discovers IRequestPreProcessor<T>
+
+    // Post-processors run after the handler
+    .AddRequestPostProcessorBehavior();               // Auto-discovers IRequestPostProcessor<T, TResponse>
+```
+
+Auto-scan automatically registers all `IRequestPreProcessor<>` and `IRequestPostProcessor<,>` implementations found in the provided assemblies.
 
 ### Streaming Configuration
 
@@ -452,6 +664,16 @@ RetryPreset.Aggressive     // Persistent retries
 RetryPreset.Database       // Database-specific handling
 RetryPreset.HttpApi        // HTTP/network operations
 ```
+
+### TimeoutPreset Options
+
+| Preset | Timeout | Use Case |
+|--------|---------|----------|
+| `QuickResponse` | 5s | Cache lookups, simple CRUD |
+| `Standard` | 30s | Database queries, API calls |
+| `LongRunning` | 2min | Reports, file processing |
+| `Batch` | 10min | Data migrations, bulk ops |
+| `ExternalApi` | 15s | Third-party API calls |
 
 ## 📊 Performance Characteristics
 

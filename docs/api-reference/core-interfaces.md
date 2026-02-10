@@ -156,6 +156,94 @@ public class UserSearchHandler : IStreamRequestHandler<UserSearchQuery, UserDto>
 }
 ```
 
+## Validation Interface
+
+### IValidator&lt;TRequest&gt;
+**Purpose**: Validates requests before handler execution
+
+```csharp
+public interface IValidator<in TRequest>
+{
+    Task<ValidationResult> ValidateAsync(TRequest request, CancellationToken ct);
+}
+```
+
+**Usage**:
+```csharp
+public class CreateUserValidator : IValidator<CreateUserCommand>
+{
+    public Task<ValidationResult> ValidateAsync(CreateUserCommand request, CancellationToken ct)
+    {
+        var failures = new List<ValidationFailure>();
+        if (string.IsNullOrWhiteSpace(request.Name))
+            failures.Add(new ValidationFailure(nameof(request.Name), "Name is required."));
+        return Task.FromResult(new ValidationResult(failures));
+    }
+}
+```
+
+See the [Validation Guide](../configuration/validation.md) for severity levels and streaming validation.
+
+## Exception Handling Interface
+
+### IExceptionHandler&lt;TRequest, TResponse, TException&gt;
+**Purpose**: Handles specific exception types thrown during request processing
+
+```csharp
+public interface IExceptionHandler<in TRequest, TResponse, in TException>
+    where TRequest : notnull
+    where TException : Exception
+{
+    Task HandleAsync(
+        TRequest request,
+        TException exception,
+        ExceptionHandlingContext<TResponse> context,
+        CancellationToken ct);
+}
+```
+
+**Usage**:
+```csharp
+public class NotFoundHandler : IExceptionHandler<GetUserQuery, UserDto, UserNotFoundException>
+{
+    public Task HandleAsync(
+        GetUserQuery request, UserNotFoundException exception,
+        ExceptionHandlingContext<UserDto> context, CancellationToken ct)
+    {
+        context.SetResponse(UserDto.Empty);
+        return Task.CompletedTask;
+    }
+}
+```
+
+See the [Exception Handling Guide](../configuration/exception-handling.md) for type hierarchy resolution and options.
+
+## Processor Interfaces
+
+### IRequestPreProcessor&lt;TRequest&gt;
+**Purpose**: Runs logic before the handler executes
+
+```csharp
+public interface IRequestPreProcessor<in TRequest>
+    where TRequest : notnull
+{
+    Task ProcessAsync(TRequest request, CancellationToken ct);
+}
+```
+
+### IRequestPostProcessor&lt;TRequest, TResponse&gt;
+**Purpose**: Runs logic after the handler completes successfully
+
+```csharp
+public interface IRequestPostProcessor<in TRequest, in TResponse>
+    where TRequest : notnull
+{
+    Task ProcessAsync(TRequest request, TResponse response, CancellationToken ct);
+}
+```
+
+See the [Pre/Post Processor Guide](../configuration/processors.md) for use cases and exception isolation.
+
 ## Best Practices
 
 ```mermaid

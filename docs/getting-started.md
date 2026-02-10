@@ -57,6 +57,10 @@ flowchart LR
 - [Learn Core Concepts](basic-concepts.md)
 - [Explore Examples](examples/)
 - [Configure Behaviors](configuration/behaviors.md)
+- [Add Validation](configuration/validation.md)
+- [Handle Exceptions](configuration/exception-handling.md)
+- [Configure Timeouts](configuration/timeout.md)
+- [Use Pre/Post Processors](configuration/processors.md)
 
 ## Troubleshooting
 
