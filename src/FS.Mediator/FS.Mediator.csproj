@@ -13,8 +13,8 @@
         <Authors>Furkan Sarıkaya</Authors>
         <Company>Furkan Sarıkaya</Company>
         <Product>FS.Mediator</Product>
-        <Description>Fast, dependency-free mediator for .NET 11: requests, notifications and IAsyncEnumerable streaming with built-in retry, circuit breaker, timeout, backpressure, validation and exception handling pipelines, OpenTelemetry-compatible tracing and metrics, and health reporting. MediatR-style API.</Description>
-        <PackageTags>mediator;mediatr;cqrs;pipeline;streaming;iasyncenumerable;notifications;resilience;retry;circuit-breaker;timeout;backpressure;validation;opentelemetry;health-checks</PackageTags>
+        <Description>Fast, dependency-free mediator for .NET 11: requests, notifications and IAsyncEnumerable streaming with built-in retry, circuit breaker, timeout, backpressure, validation and exception handling pipelines, OpenTelemetry-compatible tracing and metrics, and health reporting.</Description>
+        <PackageTags>mediator;cqrs;pipeline;streaming;iasyncenumerable;notifications;resilience;retry;circuit-breaker;timeout;backpressure;validation;opentelemetry;health-checks</PackageTags>
 
         <!-- Package Metadata -->
         <PackageProjectUrl>https://github.com/furkansarikaya/FS.Mediator</PackageProjectUrl>

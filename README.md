@@ -23,7 +23,8 @@ dotnet add package FS.Mediator
   backpressure, resumable retry, health checks and operators for batching, parallel mapping and rate limiting.
 - **Observable by default.** Traces and metrics through `ActivitySource` and `Meter` named `FS.Mediator`, which
   OpenTelemetry picks up without an extra package, plus a circuit breaker health report for readiness probes.
-- **A familiar API.** Requests, handlers, notifications and pipeline behaviors look the way MediatR users expect.
+- **A small, familiar API.** Requests, handlers, notifications, streams and pipeline behaviors: the mediator pattern
+  as .NET developers already know it, with nothing extra to learn.
 - **Fast, and measured.** About 130 ns and 144 bytes per request. Numbers and method are [below](#performance).
 - **Testable time.** Every delay and timeout goes through `TimeProvider`, so a test of a 30 second timeout runs in
   milliseconds.
@@ -126,18 +127,6 @@ How these were measured: trivial handlers that return a completed task, Release 
 over one million calls, best of five runs. They show the mediator's own overhead; your handlers will dominate. The
 measurement harness is not part of this repository, so treat the figures as indicative and measure your own
 workload.
-
-## Coming from MediatR
-
-The concepts map one to one: `IRequest<T>`, `IRequestHandler<,>`, `INotification`, `IStreamRequest<T>` and
-`IPipelineBehavior<,>` exist under the same names. Methods carry the `Async` suffix (`SendAsync`, `PublishAsync`,
-`HandleAsync`), `next` takes the cancellation token, and registration is `services.AddFSMediator(assembly)`.
-
-Two differences to know before you switch: notification handlers run concurrently by default, and handlers are
-matched on the exact notification type. MediatR is distributed under a commercial license from version 13
-(Lucky Penny Software); FS.Mediator is MIT licensed. The
-[migration guide](https://github.com/furkansarikaya/FS.Mediator/blob/main/docs/migration/from-mediatr.md) has the
-full mapping, including what FS.Mediator does not have.
 
 ## Supported frameworks
 

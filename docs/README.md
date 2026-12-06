@@ -71,6 +71,5 @@ library disagree, that is a documentation bug — please [open an issue](https:/
 | Page | What it covers |
 |---|---|
 | [Upgrading](migration/upgrading.md) | Version/framework table, 10.x → 11.0 |
-| [Coming from MediatR](migration/from-mediatr.md) | API mapping and the differences to watch for |
 | [Web API example](examples/web-api/README.md) | Minimal API with validation, resilience, a streamed endpoint and a readiness probe |
 | [Data processing example](examples/data-processing/README.md) | Streaming export with resumable retry, timeout and operators |
