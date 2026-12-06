@@ -26,13 +26,17 @@ public sealed class TestTimeProvider : FakeTimeProvider
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
     {
+        // Register the underlying fake timer first and only then count it as pending. Counting first would let a
+        // test observe the timer and Advance() before it is registered, so it would be scheduled relative to the
+        // already-advanced clock and never fire at the expected point.
         var tracked = new TrackedTimer(this);
-        tracked.Arm(dueTime, period);
+        var firesBefore = tracked.FireCount;
         tracked.Inner = base.CreateTimer(_ =>
         {
             tracked.OnFired();
             callback(state);
         }, null, dueTime, period);
+        tracked.Arm(dueTime, period, firesBefore);
         return tracked;
     }
 
@@ -92,16 +96,27 @@ public sealed class TestTimeProvider : FakeTimeProvider
         private bool _pending;
         private bool _periodic;
         private bool _disposed;
+        private int _fireCount;
 
         public ITimer Inner { get; set; } = null!;
 
-        public void Arm(TimeSpan dueTime, TimeSpan period)
+        public int FireCount
+        {
+            get { lock (_gate) return _fireCount; }
+        }
+
+        /// <summary>
+        /// Marks the timer pending after the inner timer was (re)scheduled. If a one-shot timer already fired
+        /// in between (e.g. due time zero), it is not pending.
+        /// </summary>
+        public void Arm(TimeSpan dueTime, TimeSpan period, int firesBefore)
         {
             lock (_gate)
             {
                 if (_disposed) return;
                 _periodic = period != Timeout.InfiniteTimeSpan && period > TimeSpan.Zero;
-                SetPending(dueTime != Timeout.InfiniteTimeSpan);
+                var firedMeanwhile = _fireCount != firesBefore;
+                SetPending(dueTime != Timeout.InfiniteTimeSpan && (_periodic || !firedMeanwhile));
             }
         }
 
@@ -109,14 +124,17 @@ public sealed class TestTimeProvider : FakeTimeProvider
         {
             lock (_gate)
             {
+                _fireCount++;
                 if (!_periodic) SetPending(false);
             }
         }
 
         public bool Change(TimeSpan dueTime, TimeSpan period)
         {
-            Arm(dueTime, period);
-            return Inner.Change(dueTime, period);
+            var firesBefore = FireCount;
+            var changed = Inner.Change(dueTime, period);
+            Arm(dueTime, period, firesBefore);
+            return changed;
         }
 
         public void Dispose()
