@@ -62,7 +62,12 @@ public static class StreamRateLimitExtensions
                 var oldest = emitted.Dequeue();
                 TimeSpan elapsed;
                 while ((elapsed = timeProvider.GetElapsedTime(oldest)) < window)
-                    await Task.Delay(window - elapsed, timeProvider, cancellationToken).ConfigureAwait(false);
+                {
+                    // Round up to whole milliseconds: timers have millisecond resolution, so a sub-millisecond delay
+                    // completes at once and the loop would spin until the window has passed.
+                    var wait = TimeSpan.FromMilliseconds(Math.Ceiling((window - elapsed).TotalMilliseconds));
+                    await Task.Delay(wait, timeProvider, cancellationToken).ConfigureAwait(false);
+                }
             }
 
             emitted.Enqueue(timeProvider.GetTimestamp());

@@ -36,7 +36,13 @@ public sealed class SequentialContinueOnExceptionNotificationPublisher : INotifi
             }
         }
 
-        if (failures is not null)
-            throw new AggregateException(failures);
+        if (failures is null) return;
+
+        // Cancellation by the caller is not a handler failure: surface it as OperationCanceledException (as the other
+        // publishers do) when it is the only reason handlers failed.
+        if (cancellationToken.IsCancellationRequested && failures.TrueForAll(f => f is OperationCanceledException))
+            throw failures[0];
+
+        throw new AggregateException(failures);
     }
 }

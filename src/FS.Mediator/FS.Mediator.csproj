@@ -72,6 +72,10 @@
             • ResourceManagementOptions.EnableDisposableResourceTracking and MaxTrackedDisposableResources are obsolete: they never had an effect.
             • Circuit breakers re-scanned the whole sampling window under a lock on every call (O(window)); the decision is now O(1).
             • IRequest / IRequestHandler&lt;TRequest&gt; existed but could not be sent, scanned or invoked; they now work end to end.
+            • PublishAsync with an interface- or abstract-typed variable (e.g. INotification) silently ran no handler; it now
+              dispatches by the runtime type, like PublishAsync(object).
+            • Parallel publishing: a handler that throws synchronously no longer stops the remaining handlers or leaves the
+              started ones unobserved; it is treated like an asynchronous failure.
 
             New:
             • Reflection-free dispatch: handlers and pipelines are resolved once per type and cached

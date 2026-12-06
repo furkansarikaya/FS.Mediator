@@ -28,7 +28,17 @@ public sealed class ParallelNotificationPublisher : INotificationPublisher
         var tasks = new Task[handlers.Count];
         for (var i = 0; i < tasks.Length; i++)
         {
-            tasks[i] = handlers[i].HandleAsync(notification, cancellationToken);
+            // A handler that throws synchronously is treated like one that fails asynchronously: the remaining
+            // handlers still start and Task.WhenAll observes every failure (otherwise the tasks already started were
+            // left unobserved and the later handlers never ran).
+            try
+            {
+                tasks[i] = handlers[i].HandleAsync(notification, cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                tasks[i] = Task.FromException(ex);
+            }
         }
 
         return Task.WhenAll(tasks);

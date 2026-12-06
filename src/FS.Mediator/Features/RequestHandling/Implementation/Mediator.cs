@@ -126,6 +126,15 @@ public class Mediator : IMediator
     {
         ArgumentNullException.ThrowIfNull(notification);
 
+        // Handlers are registered for concrete notification types. When the static type is an interface or abstract
+        // class (e.g. a variable typed INotification), publishing by that type would find no handler at all, so use
+        // the runtime type, as PublishAsync(object) does.
+        if (typeof(TNotification).IsInterface || typeof(TNotification).IsAbstract)
+        {
+            await NotificationDispatcher.For(notification.GetType()).PublishAsync(this, notification, cancellationToken);
+            return;
+        }
+
         await PublishCoreAsync(notification, cancellationToken);
     }
 

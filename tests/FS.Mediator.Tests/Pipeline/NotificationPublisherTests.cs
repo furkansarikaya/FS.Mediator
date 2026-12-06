@@ -114,16 +114,32 @@ public class NotificationPublisherTests
     }
 
     [Theory, MemberData(nameof(Overloads))]
-    public async Task Parallel_stops_at_a_synchronous_throw_and_returns_a_faulted_task(bool typed)
+    public async Task Parallel_treats_a_synchronous_throw_like_an_asynchronous_failure(bool typed)
     {
-        var host = TestHost.Build(s => s.Step("a").Step("b", StepKind.ThrowSync).Step("c"));
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var host = TestHost.Build(s => s.Step("a", StepKind.Gated, gate.Task).Step("b", StepKind.ThrowSync).Step("c"));
 
-        // The synchronous throw must not escape PublishAsync itself; it surfaces when the task is awaited.
+        // Regression: a synchronous throw stopped the loop, so "c" never ran and the already started "a" was left
+        // unobserved. The throw must not escape PublishAsync itself either.
         var publish = Publish(host.Mediator, typed);
-        Assert.True(publish.IsFaulted);
+        Assert.False(publish.IsCompleted); // still waiting for "a"
+        Assert.Equal(["a:start", "b", "c"], host.Log.Entries);
 
+        gate.SetResult();
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => publish);
         Assert.Equal("b", ex.Message);
+        Assert.Equal(["a:start", "b", "c", "a:end"], host.Log.Entries);
+    }
+
+    [Fact]
+    public async Task Publishing_through_an_interface_typed_variable_uses_the_runtime_type()
+    {
+        var host = TestHost.Build(s => s.Step("a").Step("b"));
+        INotification notice = new ScriptedNotice();
+
+        // Regression: PublishAsync<INotification> looked for INotificationHandler<INotification> and silently ran nothing.
+        await host.Mediator.PublishAsync(notice, Ct);
+
         Assert.Equal(["a", "b"], host.Log.Entries);
     }
 
@@ -172,6 +188,36 @@ public class NotificationPublisherTests
         Assert.Equal(["a", "c"], ex.InnerExceptions.Select(e => e.Message));
         Assert.All(ex.InnerExceptions, e => Assert.IsType<InvalidOperationException>(e));
         Assert.Equal(["a", "b", "c"], host.Log.Entries);
+    }
+
+    [Fact]
+    public async Task SequentialContinueOnException_surfaces_caller_cancellation_as_OperationCanceledException()
+    {
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        var publisher = new SequentialContinueOnExceptionNotificationPublisher();
+        INotificationHandler<ScriptedNotice>[] handlers = [new CancelledHandler(), new CancelledHandler()];
+
+        // Regression: caller cancellation was wrapped in AggregateException, so `catch (OperationCanceledException)`
+        // missed it and telemetry reported an error instead of a cancellation.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => publisher.PublishAsync(handlers, new ScriptedNotice(), cts.Token));
+    }
+
+    [Fact]
+    public async Task SequentialContinueOnException_keeps_cancellations_in_the_aggregate_without_caller_cancellation()
+    {
+        var publisher = new SequentialContinueOnExceptionNotificationPublisher();
+        INotificationHandler<ScriptedNotice>[] handlers = [new CancelledHandler()];
+
+        var ex = await Assert.ThrowsAsync<AggregateException>(() => publisher.PublishAsync(handlers, new ScriptedNotice(), Ct));
+        Assert.IsType<OperationCanceledException>(Assert.Single(ex.InnerExceptions), exactMatch: false);
+    }
+
+    // A struct, like ScriptedHandler, so the assembly scan (classes only) does not register it for every test.
+    private readonly struct CancelledHandler : INotificationHandler<ScriptedNotice>
+    {
+        public Task HandleAsync(ScriptedNotice notification, CancellationToken cancellationToken = default)
+            => Task.FromCanceled(new CancellationToken(true));
     }
 
     [Fact]
