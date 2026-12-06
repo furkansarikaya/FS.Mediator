@@ -60,8 +60,8 @@ services
 The order changes the meaning:
 
 - **Retry outside timeout** (as above): every attempt has its own time limit. `MediatorTimeoutException` matches the
-  default retry predicate (its type name contains "Timeout"), so a timed-out attempt is retried. The
-  `RetryPreset.HttpApi` predicate does **not** match it; add it to `ShouldRetryPredicate` if you combine the two.
+  default retry predicate (its type name contains "Timeout") and the `RetryPreset.HttpApi` and `RetryPreset.Database`
+  predicates, so a timed-out attempt is retried.
 - **Timeout outside retry**: one time limit for all attempts together.
 - **Circuit breaker outside retry**: one failed call is recorded after the retries are exhausted. With the breaker
   inside retry, every attempt is recorded and the retry keeps hitting an open circuit.

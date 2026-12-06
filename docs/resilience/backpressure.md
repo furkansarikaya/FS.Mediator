@@ -52,14 +52,17 @@ after the items already buffered.
 | `BackpressureStrategy` | While backpressure is active | Loses items? |
 |---|---|---|
 | `Buffer` (default) | Keeps buffering. If the buffer is full, waits up to 1 second for room, then drops the item and logs a warning. | Only when the buffer stays full for 1 s |
-| `Drop` | Buffers the item if there is room; **when the buffer is full, discards the incoming item**. | Yes |
+| `Drop` | Buffers the item if there is room. When the buffer is full, discards the **oldest buffered item** to make room for the incoming one (`PreferNewerItems` = `true`, default) or the **incoming item** (`false`). | Yes |
 | `Throttle` | Delays the producer before each item by `MaxThrottleDelayMs × (buffered ÷ MaxBufferSize)`, then buffers it. | No |
 | `Sample` | Keeps every `SampleRate`-th item (by position in the stream) and discards the rest. | Yes |
 | `Block` | Stops reading the upstream until the buffer has drained to the low watermark (checked every 100 ms), then buffers the item. After 30 seconds it proceeds regardless. | No |
 
 Notes:
 
-- `Drop` discards only when the buffer is completely full, not as soon as the high watermark is reached.
+- `Drop` discards only when the buffer is completely full, not as soon as the high watermark is reached. With
+  `PreferNewerItems` (default) the consumer catches up with the latest data: right for prices, sensor readings and
+  status updates. With `PreferNewerItems = false` it receives an unbroken run of items up to the moment the buffer
+  filled: right for logs and events. Either way the delivered items keep their order.
 - `Sample` with `SampleRate` = 1 keeps everything; 10 keeps one item in ten.
 - For lossless smoothing prefer `Throttle` or `Block`; for lossless processing without read-ahead, use no
   backpressure behavior at all.
@@ -77,14 +80,9 @@ Notes:
 | `CustomBackpressureTrigger` | `null` | `Func<BackpressureMetrics, bool>`: return `true` to start backpressure before the high watermark is reached | |
 | `CustomBackpressureHandler` | `null` | `Action<BackpressureContext>`: called during periodic monitoring (at most every 5 seconds, when an item arrives) while backpressure is active; exceptions it throws are logged | |
 | `CollectDetailedMetrics` | `true` | Logs item latency, periodic status and extra figures in the final statistics | |
-| `PreferNewerItems` | `true` | **No effect at present**: `Drop` always discards the incoming item | |
-| `MeasurementWindowSeconds` | 30 | **No effect at present** | |
-| `EnableAdaptiveBackpressure` | `false` | **No effect at present** | |
+| `PreferNewerItems` | `true` | `Drop` only: when the buffer is full, discard the oldest buffered item (`true`) or the incoming item (`false`) | |
 
 Invalid values throw `ArgumentOutOfRangeException` when `AddStreamingBackpressureBehavior` is called.
-
-The three options marked "no effect" exist on `BackpressureOptions` and are set by some presets, but the behavior
-does not read them. They are listed here so nobody relies on them.
 
 ### Custom trigger and handler
 
@@ -98,8 +96,8 @@ services.AddStreamingBackpressureBehavior(o =>
 });
 ```
 
-`BackpressureMetrics` carries `CurrentBufferSize`, `MaxBufferSize`, `ProducerRate`, `ConsumerRate`,
-`BackpressureDuration`, `MemoryUsage` and `CustomMetrics`. `BackpressureContext` carries `Strategy`, `Metrics`,
+`BackpressureMetrics` carries `CurrentBufferSize`, `MaxBufferSize`, `ProducerRate`, `ConsumerRate` (both averages
+since the stream started), `BackpressureDuration`, `MemoryUsage` and `CustomMetrics`. `BackpressureContext` carries `Strategy`, `Metrics`,
 `TriggeredAt`, `RequestType` and `Properties`.
 
 ## What gets logged

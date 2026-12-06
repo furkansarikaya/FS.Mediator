@@ -81,8 +81,6 @@ The "Valid" column below lists the enforced rule; an empty cell means the value 
 | `CleanupStrategy` | `ResourceCleanupStrategy` | `Conservative` | |
 | `CollectDetailedMemoryStats` | `bool` | `false` | |
 | `CustomCleanupAction` | `Action<ResourcePressureContext>?` | `null` | |
-| `MaxTrackedDisposableResources` | `int` | 1000 | obsolete, no effect |
-| `EnableDisposableResourceTracking` | `bool` | `true` | obsolete, no effect |
 
 `ResourceCleanupStrategy`: `Conservative`, `Balanced`, `Aggressive`.
 
@@ -94,7 +92,6 @@ The "Valid" column below lists the enforced rule; an empty cell means the value 
 |---|---|---|---|
 | `LogProgressEveryNItems` | `int` | 1000 | ≥ 0 (0 = off) |
 | `LogProgressEveryNSeconds` | `int` | 30 | ≥ 0 (0 = off) |
-| `LogDetailedMetrics` | `bool` | `true` | not read by the behavior |
 
 ### StreamingPerformanceOptions — `AddStreamingPerformanceBehavior`
 
@@ -104,7 +101,6 @@ The "Valid" column below lists the enforced rule; an empty cell means the value 
 | `MinimumThroughputItemsPerSecond` | `double` | 10 | ≥ 0 |
 | `ThroughputCheckIntervalSeconds` | `int` | 30 | ≥ 0 |
 | `TotalDurationWarningMs` | `int` | 300,000 | ≥ 0 |
-| `CollectMemoryMetrics` | `bool` | `false` | not read by the behavior |
 
 ### StreamingExceptionHandlingOptions — `AddStreamingExceptionHandlingBehavior`
 
@@ -152,9 +148,7 @@ Derives from `TimeoutOptions`; same option, default and rule.
 | `CustomBackpressureTrigger` | `Func<BackpressureMetrics, bool>?` | `null` | |
 | `CustomBackpressureHandler` | `Action<BackpressureContext>?` | `null` | |
 | `CollectDetailedMetrics` | `bool` | `true` | |
-| `PreferNewerItems` | `bool` | `true` | not read by the behavior's decisions |
-| `MeasurementWindowSeconds` | `int` | 30 | not read by the behavior's decisions |
-| `EnableAdaptiveBackpressure` | `bool` | `false` | not read by the behavior |
+| `PreferNewerItems` | `bool` | `true` | `Drop` only: `true` evicts the oldest buffered item, `false` drops the incoming one |
 
 `BackpressureStrategy`: `Buffer`, `Drop`, `Throttle`, `Sample`, `Block`.
 
@@ -194,17 +188,11 @@ Operators validate their arguments when called, not when enumerated:
 | `SelectParallel` | `maxDegreeOfParallelism` ≥ 1; `selector` not null | `ArgumentOutOfRangeException` / `ArgumentNullException` |
 | `RateLimit` | `maxItems` ≥ 1; 0 < `window` ≤ `uint.MaxValue - 1` ms | `ArgumentOutOfRangeException` |
 
-## Options that currently have no effect
+## Every option has an effect
 
-These properties exist and can be set, but the behaviors do not act on them. They are listed so nobody builds on
-them:
-
-| Option | Class |
-|---|---|
-| `LogDetailedMetrics` | `StreamingLoggingOptions` |
-| `CollectMemoryMetrics` | `StreamingPerformanceOptions` |
-| `PreferNewerItems`, `MeasurementWindowSeconds`, `EnableAdaptiveBackpressure` | `BackpressureOptions` |
-| `EnableDisposableResourceTracking`, `MaxTrackedDisposableResources` (marked `[Obsolete]`) | `ResourceManagementOptions` |
+Every public option is read by the behavior it configures; a test (`OptionsUsageGuardTests`) fails the build when an
+option is added that no library code reads. Options that never had an effect were removed in 11.0; see
+[Upgrading](../migration/upgrading.md).
 
 ## Presets
 

@@ -55,7 +55,7 @@ catch (MediatorTimeoutException ex)
 ### Placement
 
 - Inside retry (registered after it): each attempt gets the full timeout. `MediatorTimeoutException` is retried by
-  the default retry predicate, but not by `RetryPreset.HttpApi`.
+  the default retry predicate and by the `HttpApi` and `Database` retry presets.
 - Outside retry (registered before it): one limit for all attempts and their delays.
 
 ## Streaming timeout

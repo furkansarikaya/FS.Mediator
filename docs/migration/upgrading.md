@@ -40,6 +40,11 @@ Pick the package version that matches your target framework:
 | A missing handler throws `HandlerNotFoundException` (previously the container's `InvalidOperationException`). | Update `catch` blocks and tests that expect the old type. |
 | Exceptions thrown synchronously by handlers, behaviors and interceptors are no longer wrapped in `TargetInvocationException`. | Remove unwrapping code; retry predicates and exception handlers now see the original exception. |
 | A stream cancelled by its caller is no longer counted as a circuit breaker failure. | Nothing. |
+| Removed options that never had an effect: `StreamingLoggingOptions.LogDetailedMetrics`, `StreamingPerformanceOptions.CollectMemoryMetrics`, `BackpressureOptions.MeasurementWindowSeconds`, `BackpressureOptions.EnableAdaptiveBackpressure`, `ResourceManagementOptions.EnableDisposableResourceTracking`, `ResourceManagementOptions.MaxTrackedDisposableResources`. | Delete the assignments. Nothing else changes: no behavior read them. |
+| Removed `StreamingPipelineContext` and `StreamingResult<T>` (`FS.Mediator.Features.StreamHandling.Models`). The pipeline never created, passed or read them. | Use your own types if you used them as helpers. |
+| `BackpressureStrategy.Drop` with `PreferNewerItems = true` (default; also the `HighThroughput` and `RealTime` presets) discards the **oldest buffered** item when the buffer is full instead of the incoming one. | Nothing if you want the latest data, which is what the option promised. To keep the 10.x behavior (drop the incoming item), set `PreferNewerItems = false`. |
+| `AddStreamingResiliencePackage` / `AddStreamingPlatinumPackage` register the circuit breaker outside retry. In 10.x the packaged retry never retried; now transient failures are retried, and the consumer receives the items of a failed attempt again (`RestartFromBeginning`). | Make sure consumers tolerate the duplicates, or register the behaviors individually with `ResumeFromLastPosition`. |
+| `RetryPreset.HttpApi` retries `TimeoutException` (including `MediatorTimeoutException`); `RetryPreset.Database` and the default streaming retry predicate match "deadlock" in any case. | Nothing; more transient failures are retried. |
 
 ### Behavior changes from bug fixes
 
@@ -70,8 +75,7 @@ These were defects in 10.x. If your code accidentally depended on the old behavi
   items it reported as dropped; invalid options throw at registration.
 - **`AddFSMediator`** skips open generic classes during scanning (they used to break `BuildServiceProvider`) and can
   be called twice without registering handlers twice.
-- `ResourceManagementOptions.EnableDisposableResourceTracking` and `MaxTrackedDisposableResources` are marked
-  `[Obsolete]`: they never had an effect.
+- `StreamingOperationException.SuccessfulItemCount` is set by the behaviors that throw it; it was always 0.
 
 ### New in 11.0
 

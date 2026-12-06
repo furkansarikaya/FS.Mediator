@@ -261,9 +261,9 @@ See [Tracing and metrics](../monitoring/metrics.md).
   Public, but an implementation detail; read circuit state through `IMediatorHealthReporter`.
 - **`StreamProcessingMetrics`**, **`StreamingOperationMetrics`** (`StreamHandling.Models`): data holders used by the
   streaming logging and circuit breaker behaviors.
-- **`StreamingPipelineContext`**, **`StreamingResult<T>`** (`StreamHandling.Models`): public helper types that the
-  built-in pipeline does not use. Nothing creates or passes them for you.
-- `StreamingOperationException.SuccessfulItemCount` is settable but not set by the library; use `StreamPosition`.
+- `StreamingOperationException.SuccessfulItemCount`: items the throwing behavior passed to the consumer before the
+  failure. Equal to `StreamPosition` for the circuit breaker and logging behaviors; for streaming retry it counts the
+  items delivered over all attempts, while `StreamPosition` is the position reached by the last attempt.
 
 ## Exceptions
 

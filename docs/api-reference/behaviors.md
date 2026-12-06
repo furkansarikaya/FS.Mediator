@@ -47,8 +47,8 @@ Every method below is an extension method on `IServiceCollection` in the namespa
 
 | Method | Registers |
 |---|---|
-| `AddStreamingResiliencePackage()` | Streaming logging, retry, circuit breaker, performance |
-| `AddStreamingPlatinumPackage(ResourceManagementPreset resourcePreset = Balanced, BackpressurePreset backpressurePreset = Balanced)` | Streaming resource management, backpressure, health check, performance, retry, circuit breaker, logging |
+| `AddStreamingResiliencePackage()` | Streaming logging, circuit breaker, retry, performance (outermost first) |
+| `AddStreamingPlatinumPackage(ResourceManagementPreset resourcePreset = Balanced, BackpressurePreset backpressurePreset = Balanced)` | Streaming resource management, backpressure, health check, performance, circuit breaker, retry, logging (outermost first) |
 
 Values and caveats: [Streaming behaviors: packages](../streaming/behaviors.md#packages).
 

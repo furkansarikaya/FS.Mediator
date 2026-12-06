@@ -109,7 +109,7 @@ from the handler, but:
 | `InitialDelay` | 2 s | Base delay | ≥ 0 |
 | `RetryStrategy` | `ExponentialBackoff` | `FixedDelay`, `ExponentialBackoff` or `ExponentialBackoffWithJitter` | |
 | `MaxTotalRetryTime` | 5 min | Budget for upstream time plus retry delays | > 0 |
-| `ShouldRetryPredicate` | as for requests, plus type names containing `Deadlock` | Which exceptions are retried | not null |
+| `ShouldRetryPredicate` | as for requests, plus type names containing "deadlock" (any case) | Which exceptions are retried | not null |
 | `ResumeStrategy` | `RestartFromBeginning` | See above | |
 
 Differences from request retry:
@@ -128,7 +128,9 @@ Differences from request retry:
 | Budget exceeded | `StreamingOperationException` ("Stream exceeded maximum retry time …"), last failure as `InnerException` |
 | Caller cancels, or the consumer stops early | no retry; the upstream is stopped |
 
-`StreamingOperationException.StreamPosition` holds the upstream position of the last item that was delivered.
+`StreamingOperationException.StreamPosition` holds the upstream position of the last item that was delivered, and
+`SuccessfulItemCount` the number of items passed to the consumer over all attempts (items received again after a
+`RestartFromBeginning` retry count again).
 
 ### Combining with the streaming circuit breaker
 
@@ -143,6 +145,11 @@ services
 
 With retry registered *before* (outside) the circuit breaker, retry only sees the wrapper and, with the default
 predicate, does not retry. If you need that order, test `ex.InnerException` in `ShouldRetryPredicate`.
+`AddStreamingResiliencePackage` and `AddStreamingPlatinumPackage` use the order shown above.
+
+In this order the circuit breaker's `ShouldCountAsFailure` receives the retry's `StreamingOperationException` when
+the retries run out (the handler's exception is its `InnerException`), and the original exception when it was not
+retryable.
 
 ## Telemetry
 

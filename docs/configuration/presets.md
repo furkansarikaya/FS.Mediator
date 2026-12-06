@@ -12,12 +12,10 @@ Presets are a starting point: when one value does not fit, copy the row into a c
 |---|---|---|---|---|---|
 | `Conservative` | 2 | 500 ms | `FixedDelay` | 10 s | default |
 | `Aggressive` | 5 | 200 ms | `ExponentialBackoffWithJitter` | 2 min | default |
-| `Database` | 3 | 1 s | `ExponentialBackoff` | 30 s | type name contains `Timeout`, `Connection` or `DeadLock`, or the message contains "timeout" |
-| `HttpApi` | 4 | 750 ms | `ExponentialBackoffWithJitter` | 45 s | `HttpRequestException`, `TaskCanceledException`, `SocketException`, or the message contains "timeout", "503" or "502" |
+| `Database` | 3 | 1 s | `ExponentialBackoff` | 30 s | type name contains `Timeout` or `Connection`; type name or message contains "deadlock" (any case); or the message contains "timeout" (any case) |
+| `HttpApi` | 4 | 750 ms | `ExponentialBackoffWithJitter` | 45 s | `HttpRequestException`, `TimeoutException` (including `MediatorTimeoutException`), `TaskCanceledException`, `SocketException`, or the message contains "timeout", "503" or "502" |
 
-The `Database` preset matches the type name case-sensitively against `DeadLock`; an exception type named
-`…DeadlockException` is not matched by that term. The default predicate is described in
-[Retry](../resilience/retry-patterns.md#which-exceptions-are-retried).
+The default predicate is described in [Retry](../resilience/retry-patterns.md#which-exceptions-are-retried).
 
 There is no preset overload for `AddStreamingRetryBehavior`.
 
@@ -72,14 +70,11 @@ There is no preset overload for `AddStreamingCircuitBreakerBehavior`.
 | Preset | `Strategy` | `MaxBufferSize` | `HighWaterMarkThreshold` | `LowWaterMarkThreshold` | Other |
 |---|---|---|---|---|---|
 | `NoDataLoss` | `Throttle` | 50,000 | 0.9 | 0.3 | `MaxThrottleDelayMs` = 5000 |
-| `HighThroughput` | `Drop` | 10,000 | 0.7 | 0.3 | — |
+| `HighThroughput` | `Drop` | 10,000 | 0.7 | 0.3 | `PreferNewerItems` = true (drops the oldest buffered item) |
 | `MemoryConstrained` | `Sample` | 1,000 | 0.5 | 0.2 | `SampleRate` = 2, `CollectDetailedMetrics` = false |
-| `RealTime` | `Drop` | 5,000 | 0.6 | 0.2 | — |
+| `RealTime` | `Drop` | 5,000 | 0.6 | 0.2 | `PreferNewerItems` = true (drops the oldest buffered item) |
 | `Analytics` | `Sample` | 25,000 | 0.8 | 0.4 | `SampleRate` = 10 |
 | `Balanced` | `Buffer` | 10,000 | 0.8 | 0.5 | — |
-
-Some presets also set `PreferNewerItems`, `MeasurementWindowSeconds` or `EnableAdaptiveBackpressure`; those options
-do not currently change the behavior (see [Backpressure](../resilience/backpressure.md#options)).
 
 ## HealthCheckPreset
 

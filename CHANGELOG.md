@@ -16,6 +16,10 @@ Targets `net11.0` only. Projects on .NET 10 keep using FS.Mediator 10.x. See the
 - Behavior options are validated at registration and in behavior constructors; invalid values throw ArgumentOutOfRangeException (ArgumentNullException for null predicates) instead of misbehaving at runtime.
 - IRequest now derives from `IRequest<Unit>`; IMediator gained `SendAsync<TRequest>(TRequest)` for void requests.
 - A stream cancelled by its caller is no longer counted as a circuit breaker failure.
+- Removed options that no behavior ever read: `StreamingLoggingOptions.LogDetailedMetrics`, `StreamingPerformanceOptions.CollectMemoryMetrics`, `BackpressureOptions.MeasurementWindowSeconds` and `BackpressureOptions.EnableAdaptiveBackpressure`, and the obsolete `ResourceManagementOptions.EnableDisposableResourceTracking` and `MaxTrackedDisposableResources`. Delete the assignments; behavior does not change.
+- Removed `StreamingPipelineContext` and `StreamingResult<T>` (`StreamHandling.Models`): public types the pipeline never created, passed or read.
+- `BackpressureStrategy.Drop` with `PreferNewerItems = true` (the default, and the `HighThroughput` and `RealTime` presets) now discards the oldest buffered item when the buffer is full and keeps the incoming one, as the option always documented; it used to discard the incoming item. Set `PreferNewerItems = false` for the old behavior.
+- `AddStreamingResiliencePackage` and `AddStreamingPlatinumPackage` register the streaming circuit breaker outside the streaming retry (it was the other way round), so the packages now actually retry; the circuit breaker records one result per stream after its retries.
 
 ### Added
 
@@ -47,12 +51,16 @@ Targets `net11.0` only. Projects on .NET 10 keep using FS.Mediator 10.x. See the
 - Health checks detect stalls with a timer while the stream is open (previously only when a new item arrived).
 - Streaming retry, timeout, performance, exception handling, logging and circuit breaker behaviors stop their background producer when the consumer stops early, and no longer leak the half-open trial slot for an already cancelled token.
 - Backpressure: buffer level counts only items actually buffered (items dropped or skipped by sampling no longer keep backpressure active; Block with a LowWaterMark of 0 or 1 no longer waits for its 30 s safety limit). Invalid options (MaxBufferSize < 1, SampleRate < 1, negative or NaN watermarks) throw ArgumentOutOfRangeException at registration. The ItemsSampled metric now counts kept items; skipped items are reported as ItemsSkippedBySampling.
-- ResourceManagementOptions.EnableDisposableResourceTracking and MaxTrackedDisposableResources are obsolete: they never had an effect.
 - Circuit breakers re-scanned the whole sampling window under a lock on every call (O(window)); the decision is now O(1).
 - Streaming retry, timeout, circuit breaker, exception handling, logging, performance, resource management and health check behaviors buffered the whole upstream in memory when the consumer was slower than the source (unbounded channel). They now hand items over through a one-slot channel: the source is read only as fast as it is consumed. Timeouts, retry budgets, stall detection and performance figures exclude the time spent waiting for the consumer.
 - IRequest / `IRequestHandler<TRequest>` existed but could not be sent, scanned or invoked; they now work end to end.
 - PublishAsync with an interface- or abstract-typed variable (e.g. INotification) silently ran no handler; it now dispatches by the runtime type, like PublishAsync(object).
 - Parallel publishing: a handler that throws synchronously no longer stops the remaining handlers or leaves the started ones unobserved; it is treated like an asynchronous failure.
+- The streaming resilience and platinum packages never retried: their retry ran outside the circuit breaker, which reports every failure as StreamingOperationException, and the retry predicate never matched that wrapper.
+- `RetryPreset.HttpApi` retries `TimeoutException`, including `MediatorTimeoutException` from the timeout behavior (a timed-out HTTP call is the typical transient failure).
+- `RetryPreset.Database` and the default streaming retry predicate match "deadlock" in exception type names case-insensitively (`DeadlockException` was missed by the `Database` preset); the `Database` preset also matches "deadlock" in the message.
+- `StreamingOperationException.SuccessfulItemCount` is set by the behaviors that throw it (items passed to the consumer before the failure); it was always 0.
+- XML docs corrected: `ParallelNotificationPublisher` (a synchronous throw no longer stops the publish), `ResourceCleanupStrategy` (described actions that were never implemented), `ResourceManagementOptions.ForceFullGarbageCollection`, `MonitoringIntervalSeconds` and `CollectDetailedMemoryStats`, `HealthWarningType.ResourceExhaustion` / `PerformanceDegradation` (not raised by the built-in checks), `BackpressureMetrics` rates (averages since the stream started).
 
 ## [10.0.2]
 

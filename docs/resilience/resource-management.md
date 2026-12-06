@@ -45,7 +45,7 @@ The strategies build on each other:
 
 | `ResourceCleanupStrategy` | With `AutoTriggerGarbageCollection` |
 |---|---|
-| `Conservative` (default) | Generation 0 collection |
+| `Conservative` (default) | Generation 0 collection, then a wait for pending finalizers |
 | `Balanced` | `Conservative`, then a generation 0–1 collection; with `ForceFullGarbageCollection` it also requests a one-time large object heap compaction |
 | `Aggressive` | `Balanced`, then a full collection, finalizers, and a second full collection |
 
@@ -84,12 +84,11 @@ and upstream exceptions are rethrown unchanged.
 | `MaxMemoryThresholdBytes` | 512,000,000 | Total managed memory that counts as pressure | ≥ 0 |
 | `MemoryGrowthRateThresholdBytesPerSecond` | 10,000,000 | Growth rate that counts as pressure | ≥ 0 |
 | `AutoTriggerGarbageCollection` | `false` | Allow the cleanup strategy to collect | |
-| `ForceFullGarbageCollection` | `false` | Used by the `Balanced` strategy for large object heap compaction (streaming: only for streams older than 10 minutes) | |
-| `MonitoringIntervalSeconds` | 30 | Streaming: minimum time between periodic checks | ≥ 0 |
+| `ForceFullGarbageCollection` | `false` | Despite the name, does not run a full collection: makes `Balanced` and `Aggressive` request a one-time large object heap compaction (streaming: only for streams older than 10 minutes) | |
+| `MonitoringIntervalSeconds` | 30 | Streaming: minimum time between periodic checks. Request behavior: interval of its maintenance pass (drops stale sessions, logs a summary) | ≥ 0 |
 | `CleanupStrategy` | `Conservative` | See above | |
 | `CollectDetailedMemoryStats` | `false` | Logs generation counts and other details at debug level on each check. In the request behavior, reading them forces a full collection on every request; keep it off in production. | |
 | `CustomCleanupAction` | `null` | `Action<ResourcePressureContext>` called on pressure | |
-| `EnableDisposableResourceTracking`, `MaxTrackedDisposableResources` | — | **Obsolete.** They never had an effect and will be removed. | |
 
 `ResourcePressureContext` carries `CurrentMemoryUsage`, `BaselineMemoryUsage`, `MemoryGrowthRate`,
 `GarbageCollectionCount`, `CurrentRequestType`, `PressureDetectedAt` and `Properties`.

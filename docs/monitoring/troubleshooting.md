@@ -59,8 +59,8 @@ an interceptor that is both found by the scan and registered explicitly.
 - An exception handling behavior registered *inside* retry turned the failure into a response.
 - For streams: retry is registered outside the streaming circuit breaker and sees its
   `StreamingOperationException` wrapper
-  ([details](../resilience/retry-patterns.md#combining-with-the-streaming-circuit-breaker)). Both streaming packages
-  register them in that order.
+  ([details](../resilience/retry-patterns.md#combining-with-the-streaming-circuit-breaker)). The streaming packages
+  register the circuit breaker outside retry (since 11.0).
 
 ## The consumer received items twice
 
@@ -93,8 +93,6 @@ item when the buffer stays full for a second. Check the final backpressure stati
   `AddStreamingTimeoutBehavior`.
 - When a behavior is registered more than once, every instance uses the options of the last registration.
 - A circuit keeps the options it was created with for the lifetime of the process.
-- A few options are not read by the current implementation; they are marked in the
-  [options reference](../api-reference/configuration.md).
 
 ## Seeing what happens
 

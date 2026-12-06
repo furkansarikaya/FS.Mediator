@@ -44,7 +44,6 @@ stream and appears in every entry of that stream.
 |---|---|---|
 | `LogProgressEveryNItems` | 1000 | ≥ 0 (0 disables item-based progress) |
 | `LogProgressEveryNSeconds` | 30 | ≥ 0 (0 disables time-based progress) |
-| `LogDetailedMetrics` | `true` | No effect at present |
 
 ## Performance
 
@@ -76,7 +75,9 @@ unchanged.
 | `MinimumThroughputItemsPerSecond` | 10 | ≥ 0 |
 | `ThroughputCheckIntervalSeconds` | 30 | ≥ 0 (0 checks on every item) |
 | `TotalDurationWarningMs` | 300,000 (5 min) | ≥ 0 |
-| `CollectMemoryMetrics` | `false` | No effect at present |
+
+Memory is not measured here; use [resource management](../resilience/resource-management.md#streaming) or the
+[stream health check](../monitoring/stream-health.md) for that.
 
 ## Validation, exception handling, timeout
 
@@ -114,8 +115,8 @@ Registers, in this order (outermost first):
 | Behavior | Values |
 |---|---|
 | Logging | progress every 1000 items / 30 s |
-| Retry | 2 retries, `InitialDelay` 2 s, `ExponentialBackoff`, `MaxTotalRetryTime` 5 min |
 | Circuit breaker | 60 %, `MinimumThroughput` 3, `SamplingDuration` 5 min, `DurationOfBreak` 2 min |
+| Retry | 2 retries, `InitialDelay` 2 s, `ExponentialBackoff`, `MaxTotalRetryTime` 5 min |
 | Performance | first item 5000 ms, minimum 10 items/s, check every 30 s |
 
 ### AddStreamingPlatinumPackage(resourcePreset, backpressurePreset)
@@ -134,16 +135,19 @@ Registers, in this order (outermost first):
 | Backpressure | the given `BackpressurePreset` |
 | Health check | `HealthCheckPreset.DataProcessing` |
 | Performance | first item 3000 ms, minimum 50 items/s, check every 20 s |
-| Retry | 2 retries, `InitialDelay` 1 s, `ExponentialBackoff`, `MaxTotalRetryTime` 3 min |
 | Circuit breaker | 50 %, `MinimumThroughput` 3, `SamplingDuration` 3 min, `DurationOfBreak` 1 min |
+| Retry | 2 retries, `InitialDelay` 1 s, `ExponentialBackoff`, `MaxTotalRetryTime` 3 min |
 | Logging | progress every 2500 items / 45 s |
 
 ### Before you use a package
 
-- **Retry sits outside the circuit breaker in both packages.** As described above, the packaged retry therefore does
-  not retry failures that pass through the circuit breaker (they arrive wrapped in `StreamingOperationException`,
-  which the default predicate does not match). If you want retries, register the behaviors individually with the
-  circuit breaker first.
+- **Retry sits inside the circuit breaker in both packages**, so it sees the handler's own exceptions and retries
+  transient ones with the default predicate. The circuit breaker records one result per stream, after the retries:
+  a stream that recovered on a retry counts as a success, one that ran out of retries as a failure. A stream
+  rejected by an open circuit is not retried. Before 11.0 the order was the other way round and the packaged retry
+  never retried anything.
+- A retried stream restarts from the beginning: the consumer receives the items of the failed attempt again
+  (`RestartFromBeginning`, see [Retry: streaming](../resilience/retry-patterns.md#streaming-retry)).
 - The platinum package includes backpressure, which adds a read-ahead buffer and, depending on the preset, may drop
   or sample items. Check the [preset table](../configuration/presets.md#backpressurepreset) before choosing one.
 - Do not combine a package with individual registrations of the same behaviors: each registration adds another
