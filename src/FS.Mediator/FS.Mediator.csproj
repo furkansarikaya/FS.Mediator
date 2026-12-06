@@ -37,6 +37,12 @@
             • Microsoft.Extensions.DependencyInjection.Abstractions and Microsoft.Extensions.Logging.Abstractions
               are no longer package dependencies; they are part of the .NET 11 shared framework.
 
+            Bug Fixes:
+            • Exceptions thrown synchronously by handlers, behaviors and interceptors are no longer wrapped in
+              TargetInvocationException, so retry, circuit breaker and exception handlers see the original exception.
+            • CreateStream(object) now works for any IStreamRequest&lt;T&gt; (it previously required T to be object)
+              and runs registered streaming pipeline behaviors.
+
             Previous Features (10.0.2 - Cross-Cutting Concerns):
             • Request Validation: IValidator&lt;T&gt; interface with severity levels, structured errors, and streaming support
             • Centralized Exception Handling: IExceptionHandler&lt;TRequest, TResponse, TException&gt; with recovery responses

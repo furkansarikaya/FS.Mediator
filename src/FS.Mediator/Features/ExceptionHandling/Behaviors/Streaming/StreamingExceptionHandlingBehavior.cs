@@ -5,6 +5,7 @@ using FS.Mediator.Features.ExceptionHandling.Models;
 using FS.Mediator.Features.ExceptionHandling.Models.Options;
 using FS.Mediator.Features.StreamHandling.Core;
 using Microsoft.Extensions.Logging;
+using FS.Mediator.Internal;
 
 namespace FS.Mediator.Features.ExceptionHandling.Behaviors.Streaming;
 
@@ -135,7 +136,7 @@ public class StreamingExceptionHandlingBehavior<TRequest, TResponse>(
                 var handleMethod = handlerType.GetMethod(nameof(IExceptionHandler<TRequest, object, Exception>.HandleAsync));
                 if (handleMethod != null)
                 {
-                    var task = (Task)handleMethod.Invoke(handler, [context, exception, cancellationToken])!;
+                    var task = (Task)handleMethod.InvokeUnwrapped(handler, [context, exception, cancellationToken])!;
                     await task;
 
                     if (_options.LogHandledExceptions)

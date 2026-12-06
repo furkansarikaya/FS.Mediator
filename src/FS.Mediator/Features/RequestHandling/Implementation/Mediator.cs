@@ -4,6 +4,7 @@ using FS.Mediator.Features.RequestHandling.Core;
 using FS.Mediator.Features.RequestHandling.Exceptions;
 using FS.Mediator.Features.RequestHandling.Interceptors;
 using FS.Mediator.Features.StreamHandling.Core;
+using FS.Mediator.Internal;
 
 namespace FS.Mediator.Features.RequestHandling.Implementation;
 
@@ -76,31 +77,35 @@ public class Mediator(ServiceFactory serviceFactory, ServiceFactoryCollection se
     }
 
     /// <inheritdoc />
-    public async IAsyncEnumerable<object?> CreateStream(object request, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    public IAsyncEnumerable<object?> CreateStream(object request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        
+
+        // Resolve TResponse from the request's IStreamRequest<TResponse> interface and route through the
+        // typed pipeline, so handlers are resolved as IStreamRequestHandler<TRequest, TResponse> and
+        // streaming behaviors apply exactly as they do for CreateStream<TResponse>.
         var requestType = request.GetType();
-        var responseType = typeof(object);
-        var handlerType = typeof(IStreamRequestHandler<,>).MakeGenericType(requestType, responseType);
+        var streamInterface = requestType.GetInterfaces()
+            .FirstOrDefault(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IStreamRequest<>))
+            ?? throw new ArgumentException(
+                $"Request type '{requestType.Name}' does not implement {typeof(IStreamRequest<>).Name}.", nameof(request));
 
-        var handler = serviceFactory(handlerType);
-        if (handler == null)
-            throw new HandlerNotFoundException(handlerType);
+        var responseType = streamInterface.GetGenericArguments()[0];
+        var boxedStream = CreateBoxedStreamMethod.MakeGenericMethod(responseType);
+        return (IAsyncEnumerable<object?>)boxedStream.InvokeUnwrapped(this, [request, cancellationToken])!;
+    }
 
-        var handleMethod = handlerType.GetMethod(nameof(IStreamRequestHandler<IStreamRequest<object>, object>.HandleAsync));
-        var result = handleMethod?.Invoke(handler, [request, cancellationToken]);
-        
-        if (result is IAsyncEnumerable<object> asyncEnumerable)
+    private static readonly System.Reflection.MethodInfo CreateBoxedStreamMethod =
+        typeof(Mediator).GetMethod(nameof(CreateBoxedStream),
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+
+    private async IAsyncEnumerable<object?> CreateBoxedStream<TResponse>(
+        IStreamRequest<TResponse> request,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        await foreach (var item in CreateStream(request, cancellationToken).WithCancellation(cancellationToken))
         {
-            await foreach (var item in asyncEnumerable.WithCancellation(cancellationToken))
-            {
-                yield return item;
-            }
-        }
-        else
-        {
-            throw new InvalidOperationException($"Handler method did not return IAsyncEnumerable<{responseType.Name}>");
+            yield return item;
         }
     }
 
@@ -128,7 +133,7 @@ public class Mediator(ServiceFactory serviceFactory, ServiceFactoryCollection se
             // Use reflection to call HandleAsync method on each handler
             var handleMethod = handlerType.GetMethod(nameof(INotificationHandler<INotification>.HandleAsync));
             if (handleMethod == null) continue;
-            var result = handleMethod.Invoke(handler, [notification, cancellationToken]);
+            var result = handleMethod.InvokeUnwrapped(handler, [notification, cancellationToken]);
             if (result is Task task)
             {
                 tasks.Add(task);
@@ -175,7 +180,7 @@ public class Mediator(ServiceFactory serviceFactory, ServiceFactoryCollection se
         foreach (var interceptor in typedInterceptors)
         {
             var interceptMethod = typedInterceptorType.GetMethod(nameof(IRequestInterceptor<TRequest, TResponse>.InterceptRequestAsync));
-            var result = interceptMethod?.Invoke(interceptor, [currentRequest, cancellationToken]);
+            var result = interceptMethod?.InvokeUnwrapped(interceptor, [currentRequest, cancellationToken]);
             if (result is Task<TRequest> task)
             {
                 currentRequest = await task;
@@ -219,7 +224,7 @@ public class Mediator(ServiceFactory serviceFactory, ServiceFactoryCollection se
         RequestHandlerDelegate<TResponse> handlerDelegate = (ct) =>
         {
             var handleMethod = handlerType.GetMethod(nameof(IRequestHandler<IRequest<TResponse>, TResponse>.HandleAsync));
-            var result = handleMethod?.Invoke(handler, [request, ct]);
+            var result = handleMethod?.InvokeUnwrapped(handler, [request, ct]);
             return (Task<TResponse>)result!;
         };
 
@@ -234,7 +239,7 @@ public class Mediator(ServiceFactory serviceFactory, ServiceFactoryCollection se
                 if (behaviorHandleMethod == null) return currentHandler(ct);
                 
                 var nextDelegate = new RequestHandlerDelegate<TResponse>(currentHandler);
-                var result = behaviorHandleMethod.Invoke(behaviorObj, new object[] { request, nextDelegate, ct });
+                var result = behaviorHandleMethod.InvokeUnwrapped(behaviorObj, new object[] { request, nextDelegate, ct });
                 return (Task<TResponse>)result!;
             };
         }
@@ -265,7 +270,7 @@ public class Mediator(ServiceFactory serviceFactory, ServiceFactoryCollection se
         foreach (var interceptor in typedInterceptors)
         {
             var interceptMethod = typedInterceptorType.GetMethod(nameof(IResponseInterceptor<TRequest, TResponse>.InterceptResponseAsync));
-            var result = interceptMethod?.Invoke(interceptor, [request, currentResponse, cancellationToken]);
+            var result = interceptMethod?.InvokeUnwrapped(interceptor, [request, currentResponse, cancellationToken]);
             if (result is Task<TResponse> task)
             {
                 currentResponse = await task;
@@ -315,7 +320,7 @@ public class Mediator(ServiceFactory serviceFactory, ServiceFactoryCollection se
         StreamRequestHandlerDelegate<TResponse> handlerDelegate = (ct) =>
         {
             var handleMethod = handlerType.GetMethod(nameof(IStreamRequestHandler<IStreamRequest<TResponse>, TResponse>.HandleAsync));
-            var result = handleMethod?.Invoke(handler, [request, ct]);
+            var result = handleMethod?.InvokeUnwrapped(handler, [request, ct]);
             
             if (result is IAsyncEnumerable<TResponse> asyncEnumerable)
             {
@@ -341,7 +346,7 @@ public class Mediator(ServiceFactory serviceFactory, ServiceFactoryCollection se
                 var nextDelegate = new StreamRequestHandlerDelegate<TResponse>(currentHandler);
                     
                 // Invoke the behavior's HandleAsync method and return the resulting stream
-                var result = behaviorHandleMethod.Invoke(behaviorObj, new object[] { request, nextDelegate, ct });
+                var result = behaviorHandleMethod.InvokeUnwrapped(behaviorObj, new object[] { request, nextDelegate, ct });
                 return (IAsyncEnumerable<TResponse>)result!;
             };
         }

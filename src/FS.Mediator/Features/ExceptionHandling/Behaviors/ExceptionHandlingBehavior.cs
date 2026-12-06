@@ -3,6 +3,7 @@ using FS.Mediator.Features.ExceptionHandling.Models;
 using FS.Mediator.Features.ExceptionHandling.Models.Options;
 using FS.Mediator.Features.RequestHandling.Core;
 using Microsoft.Extensions.Logging;
+using FS.Mediator.Internal;
 
 namespace FS.Mediator.Features.ExceptionHandling.Behaviors;
 
@@ -113,7 +114,7 @@ public class ExceptionHandlingBehavior<TRequest, TResponse>(
                 var handleMethod = handlerType.GetMethod(nameof(IExceptionHandler<TRequest, TResponse, Exception>.HandleAsync));
                 if (handleMethod != null)
                 {
-                    var task = (Task)handleMethod.Invoke(handler, [context, exception, cancellationToken])!;
+                    var task = (Task)handleMethod.InvokeUnwrapped(handler, [context, exception, cancellationToken])!;
                     await task;
                     return true;
                 }
