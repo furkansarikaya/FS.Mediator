@@ -59,6 +59,15 @@
             • Backpressure, resource management and health check streams stop their producer when the consumer stops early;
               the Buffer strategy no longer delivers items it reported as dropped.
             • Health checks honour HealthCheckBehaviorOptions thresholds (presets were ignored) and no longer report LowThroughput for fast streams.
+            • Health checks detect stalls with a timer while the stream is open (previously only when a new item arrived).
+            • Streaming retry, timeout, performance, exception handling, logging and circuit breaker behaviors stop their background
+              producer when the consumer stops early, and no longer leak the half-open trial slot for an already cancelled token.
+              A stream cancelled by its caller is no longer counted as a circuit breaker failure.
+            • Backpressure: buffer level counts only items actually buffered (items dropped or skipped by sampling no longer keep
+              backpressure active; Block with a LowWaterMark of 0 or 1 no longer waits for its 30 s safety limit). Invalid options
+              (MaxBufferSize &lt; 1, SampleRate &lt; 1, negative or NaN watermarks) throw ArgumentOutOfRangeException at registration.
+              The ItemsSampled metric now counts kept items; skipped items are reported as ItemsSkippedBySampling.
+            • ResourceManagementOptions.EnableDisposableResourceTracking and MaxTrackedDisposableResources are obsolete: they never had an effect.
 
             New:
             • Behaviors accept an optional TimeProvider (defaults to TimeProvider.System) for deterministic testing.

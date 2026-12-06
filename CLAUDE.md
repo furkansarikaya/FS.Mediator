@@ -93,6 +93,9 @@ Infrastructure (`Infrastructure/`):
   time" should inject `TimeProvider` and use `Task.Delay(d, time, ct)`.
 - `FakeGarbageCollector` scripts memory (`TotalMemory`, `MemoryAfterCollect`, `OnMemoryRead`) and records collects.
 - `CallLog` (singleton) records execution order for pipeline-ordering assertions.
+- `AssemblyWarmUp` (assembly fixture) pushes success and failure paths, with `string` and `int` responses, through every
+  behavior once before tests start, so JIT/type-loading cost is not charged to whichever test runs first. If a new
+  feature makes its first test noticeably slower than the rest, warm it here.
 - Use `TestContext.Current.CancellationToken` for test cancellation tokens.
 
 ## Conventions
