@@ -18,6 +18,10 @@ public class HealthCheckBehaviorOptions
     /// Maximum time without new items before considering the stream stalled (in seconds).
     /// This should be set based on your expected stream characteristics.
     /// Default: 30 seconds - appropriate for most data processing scenarios.
+    /// While the stream is open a timer checks for stalls every
+    /// <c>min(</c><see cref="HealthCheckIntervalSeconds"/><c>, StallDetectionThresholdSeconds)</c> seconds (at least once a second),
+    /// so a stall is detected even though no item arrives. Each stall is reported once, as a
+    /// <see cref="Enums.HealthWarningType.StreamStalled"/> critical issue; startup before the first item is not a stall.
     /// </summary>
     public int StallDetectionThresholdSeconds { get; set; } = 30;
     

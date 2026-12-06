@@ -1,3 +1,5 @@
+using System.Diagnostics.CodeAnalysis;
+
 namespace FS.Mediator.Features.ResourceManagement.Core;
 
 /// <summary>
@@ -44,12 +46,15 @@ public sealed class SystemGarbageCollector : IGarbageCollector
     public int CollectionCount(int generation) => GC.CollectionCount(generation);
 
     /// <inheritdoc />
+    [ExcludeFromCodeCoverage(Justification = "Thin passthrough to GC; calling it in tests would make durations nondeterministic")]
     public void Collect() => GC.Collect();
 
     /// <inheritdoc />
+    [ExcludeFromCodeCoverage(Justification = "Thin passthrough to GC; calling it in tests would make durations nondeterministic")]
     public void Collect(int generation, GCCollectionMode mode = GCCollectionMode.Default, bool blocking = true)
         => GC.Collect(generation, mode, blocking);
 
     /// <inheritdoc />
+    [ExcludeFromCodeCoverage(Justification = "Thin passthrough to GC; calling it in tests would make durations nondeterministic")]
     public void WaitForPendingFinalizers() => GC.WaitForPendingFinalizers();
 }

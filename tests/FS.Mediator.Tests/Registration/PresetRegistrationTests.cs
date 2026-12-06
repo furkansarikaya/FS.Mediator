@@ -243,7 +243,7 @@ public class PresetRegistrationTests
             {
                 MaxMemoryThresholdBytes = 256_000_000, MemoryGrowthRateThresholdBytesPerSecond = 5_000_000,
                 AutoTriggerGarbageCollection = true, ForceFullGarbageCollection = true, MonitoringIntervalSeconds = 15,
-                CleanupStrategy = ResourceCleanupStrategy.Aggressive, EnableDisposableResourceTracking = true, CollectDetailedMemoryStats = false,
+                CleanupStrategy = ResourceCleanupStrategy.Aggressive, CollectDetailedMemoryStats = false,
             }
         },
         {
@@ -251,7 +251,7 @@ public class PresetRegistrationTests
             {
                 MaxMemoryThresholdBytes = 1_000_000_000, MemoryGrowthRateThresholdBytesPerSecond = 50_000_000,
                 AutoTriggerGarbageCollection = false, ForceFullGarbageCollection = false, MonitoringIntervalSeconds = 60,
-                CleanupStrategy = ResourceCleanupStrategy.Conservative, EnableDisposableResourceTracking = false, CollectDetailedMemoryStats = false,
+                CleanupStrategy = ResourceCleanupStrategy.Conservative, CollectDetailedMemoryStats = false,
             }
         },
         {
@@ -259,7 +259,7 @@ public class PresetRegistrationTests
             {
                 MaxMemoryThresholdBytes = 512_000_000, MemoryGrowthRateThresholdBytesPerSecond = 10_000_000,
                 AutoTriggerGarbageCollection = true, ForceFullGarbageCollection = false, MonitoringIntervalSeconds = 30,
-                CleanupStrategy = ResourceCleanupStrategy.Balanced, EnableDisposableResourceTracking = true, CollectDetailedMemoryStats = false,
+                CleanupStrategy = ResourceCleanupStrategy.Balanced, CollectDetailedMemoryStats = false,
             }
         },
         {
@@ -267,7 +267,7 @@ public class PresetRegistrationTests
             {
                 MaxMemoryThresholdBytes = 2_000_000_000, MemoryGrowthRateThresholdBytesPerSecond = 100_000_000,
                 AutoTriggerGarbageCollection = false, ForceFullGarbageCollection = false, MonitoringIntervalSeconds = 10,
-                CleanupStrategy = ResourceCleanupStrategy.Conservative, EnableDisposableResourceTracking = true, CollectDetailedMemoryStats = true,
+                CleanupStrategy = ResourceCleanupStrategy.Conservative, CollectDetailedMemoryStats = true,
             }
         },
         { (ResourceManagementPreset)Undefined, new ResourceManagementOptions() },
@@ -301,9 +301,7 @@ public class PresetRegistrationTests
         Assert.Equal(expected.ForceFullGarbageCollection, actual.ForceFullGarbageCollection);
         Assert.Equal(expected.MonitoringIntervalSeconds, actual.MonitoringIntervalSeconds);
         Assert.Equal(expected.CleanupStrategy, actual.CleanupStrategy);
-        Assert.Equal(expected.EnableDisposableResourceTracking, actual.EnableDisposableResourceTracking);
         Assert.Equal(expected.CollectDetailedMemoryStats, actual.CollectDetailedMemoryStats);
-        Assert.Equal(expected.MaxTrackedDisposableResources, actual.MaxTrackedDisposableResources);
     }
 
     // ---- Backpressure ----

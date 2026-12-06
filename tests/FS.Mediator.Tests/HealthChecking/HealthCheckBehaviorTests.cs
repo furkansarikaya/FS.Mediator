@@ -21,6 +21,7 @@ public sealed class RecordingHealthReporter : IStreamHealthReporter
     public List<(StreamHealthStatus Status, HealthWarning Warning)> CriticalIssues { get; } = [];
     public StreamHealthMetrics? LastMetrics { get; private set; }
     public Action<StreamHealthMetrics>? OnReport { get; set; }
+    public Exception? CriticalIssueFailure { get; set; }
 
     public Task ReportHealthAsync(StreamHealthMetrics metrics, CancellationToken cancellationToken = default)
     {
@@ -35,6 +36,7 @@ public sealed class RecordingHealthReporter : IStreamHealthReporter
 
     public Task ReportCriticalIssueAsync(StreamHealthMetrics metrics, HealthWarning warning, CancellationToken cancellationToken = default)
     {
+        if (CriticalIssueFailure is { } failure) throw failure;
         lock (_gate)
         {
             LastMetrics = metrics;
@@ -87,8 +89,26 @@ public class HealthCheckBehaviorTests
                 Received.Add(item);
         }
 
-        public Task RunAsync(StreamRequestHandlerDelegate<int> next, TimeSpan? step = null)
-            => Time.RunAsync(ConsumeAsync(next, Ct), step ?? TimeSpan.FromSeconds(1));
+        /// <summary>
+        /// Consumes the stream, advancing virtual time by <paramref name="step"/> whenever the upstream waits on a timer.
+        /// The behavior's stall-detection timer is armed for the whole stream, so time only moves once a second timer
+        /// (the upstream's delay) is pending as well.
+        /// </summary>
+        public async Task RunAsync(StreamRequestHandlerDelegate<int> next, TimeSpan? step = null)
+        {
+            var consume = ConsumeAsync(next, Ct);
+            while (!consume.IsCompleted)
+            {
+                await TestTimeProvider.WaitUntilAsync(() => consume.IsCompleted || Time.ActiveTimers > 1, "stream completion or an upstream timer");
+                if (!consume.IsCompleted) Time.Advance(step ?? TimeSpan.FromSeconds(1));
+            }
+
+            await consume;
+        }
+
+        // Stall checks run inside Time.Advance on the test thread, so reading the list afterwards needs no locking
+        public List<HealthWarning> StallIssues()
+            => Reporter.CriticalIssues.Select(c => c.Warning).Where(w => w.Type == HealthWarningType.StreamStalled).ToList();
 
         private static async IAsyncEnumerable<int> Items(int count, Func<int, CancellationToken, Task>? beforeItem,
             Func<CancellationToken, Task>? afterLast, [EnumeratorCancellation] CancellationToken ct)
@@ -117,6 +137,8 @@ public class HealthCheckBehaviorTests
         Assert.True(f.Log.Contains(LogLevel.Information, "Starting health monitoring for stream HealthStreamRequest"));
         Assert.True(f.Log.Contains(LogLevel.Information, "Final health report for stream"));
         Assert.True(f.Log.Contains(LogLevel.Information, "Final status: Healthy, Items processed: 5"));
+        // The stall-detection timer does not outlive the stream
+        Assert.Equal(0, f.Time.ActiveTimers);
     }
 
     [Fact]
@@ -319,5 +341,106 @@ public class HealthCheckBehaviorTests
 
         await f.Log.WaitForAsync(LogLevel.Information, "was cancelled after processing");
         Assert.Empty(f.Reporter.Reports);
+    }
+
+    [Fact]
+    public async Task Stall_is_detected_while_the_upstream_is_waiting_and_reported_once()
+    {
+        // Regression: stall detection only ran when a new item arrived, so a stream that stopped producing
+        // (the very case it exists for) was never reported.
+        var f = new Fixture(o =>
+        {
+            o.StallDetectionThresholdSeconds = 10;
+            o.HealthCheckIntervalSeconds = 1;
+        });
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var never = new TaskCompletionSource();
+        var consume = f.ConsumeAsync(f.Source(2, (i, ct) => i == 2 ? never.Task.WaitAsync(ct) : Task.CompletedTask), cts.Token);
+        await TestTimeProvider.WaitUntilAsync(() => f.Received.Count == 1, "first item");
+
+        // Below the threshold: checked every second, nothing reported
+        f.Time.Advance(TimeSpan.FromSeconds(9));
+        Assert.Empty(f.StallIssues());
+        Assert.False(f.Log.Contains(LogLevel.Warning, "stalled"));
+
+        // At the threshold
+        f.Time.Advance(TimeSpan.FromSeconds(1));
+        var warning = Assert.Single(f.StallIssues());
+        Assert.Equal("No items processed for 10.0 seconds", warning.Message);
+        Assert.Equal(f.Time.Start.UtcDateTime.AddSeconds(10), warning.Timestamp);
+        Assert.NotNull(warning.Recommendation);
+        Assert.Equal(StreamHealthStatus.Warning, f.Reporter.CriticalIssues.Single().Status);
+        Assert.Contains(warning, f.Reporter.LastMetrics!.HealthWarnings);
+        Assert.True(f.Log.Contains(LogLevel.Warning, "has stalled: no items for 10 seconds (threshold 10s)"));
+
+        // The same stall is not reported again on later checks
+        f.Time.Advance(TimeSpan.FromSeconds(20));
+        Assert.Single(f.StallIssues());
+
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => consume);
+        // Leaving early disposes the stall-detection timer
+        Assert.Equal(0, f.Time.ActiveTimers);
+    }
+
+    [Fact]
+    public async Task Each_stall_after_new_items_is_reported_and_status_is_not_downgraded()
+    {
+        var f = new Fixture(o => o.StallDetectionThresholdSeconds = 5);
+        var gates = Enumerable.Range(0, 3).Select(_ => new TaskCompletionSource()).ToArray();
+        var consume = f.ConsumeAsync(f.Source(3, (i, ct) => i > 1 ? gates[i - 2].Task.WaitAsync(ct) : Task.CompletedTask), Ct);
+
+        await TestTimeProvider.WaitUntilAsync(() => f.Received.Count == 1, "first item");
+        f.Time.Advance(TimeSpan.FromSeconds(5));
+        Assert.Single(f.StallIssues());
+
+        // A new item ends the stall; the next one is reported again
+        gates[0].SetResult();
+        await TestTimeProvider.WaitUntilAsync(() => f.Received.Count == 2, "second item");
+        f.Reporter.LastMetrics!.HealthStatus = StreamHealthStatus.Unhealthy;
+        f.Time.Advance(TimeSpan.FromSeconds(5));
+        Assert.Equal(2, f.StallIssues().Count);
+        // A worse status set by an earlier assessment is kept
+        Assert.Equal(StreamHealthStatus.Unhealthy, f.Reporter.CriticalIssues[^1].Status);
+
+        gates[1].SetResult();
+        await consume;
+        Assert.Equal([1, 2, 3], f.Received);
+        Assert.Equal(0, f.Time.ActiveTimers);
+    }
+
+    [Fact]
+    public async Task Stall_detection_waits_for_the_first_item()
+    {
+        var f = new Fixture(o => o.StallDetectionThresholdSeconds = 5);
+        var first = new TaskCompletionSource();
+        var consume = f.ConsumeAsync(f.Source(1, (_, ct) => first.Task.WaitAsync(ct)), Ct);
+
+        // Startup latency is not a stall
+        f.Time.Advance(TimeSpan.FromSeconds(30));
+        Assert.Empty(f.StallIssues());
+
+        first.SetResult();
+        await consume;
+        Assert.Equal([1], f.Received);
+    }
+
+    [Fact]
+    public async Task Failing_stall_report_is_logged_and_the_stream_continues()
+    {
+        var f = new Fixture(o => o.StallDetectionThresholdSeconds = 5);
+        f.Reporter.CriticalIssueFailure = new InvalidOperationException("reporter down");
+        var gate = new TaskCompletionSource();
+        var consume = f.ConsumeAsync(f.Source(2, (i, ct) => i == 2 ? gate.Task.WaitAsync(ct) : Task.CompletedTask), Ct);
+        await TestTimeProvider.WaitUntilAsync(() => f.Received.Count == 1, "first item");
+
+        f.Time.Advance(TimeSpan.FromSeconds(5));
+
+        var error = Assert.Single(f.Log.Entries, e => e.Level == LogLevel.Error);
+        Assert.Contains("Failed to report stall", error.Message);
+        Assert.Equal("reporter down", error.Exception!.Message);
+        gate.SetResult();
+        await consume;
+        Assert.Equal([1, 2], f.Received);
     }
 }

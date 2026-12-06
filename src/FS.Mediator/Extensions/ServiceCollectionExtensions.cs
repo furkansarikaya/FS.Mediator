@@ -713,7 +713,6 @@ public static class ServiceCollectionExtensions
                 options.ForceFullGarbageCollection = true;
                 options.MonitoringIntervalSeconds = 15; // Frequent monitoring
                 options.CleanupStrategy = ResourceCleanupStrategy.Aggressive;
-                options.EnableDisposableResourceTracking = true;
                 options.CollectDetailedMemoryStats = false; // Reduce overhead
             }),
             
@@ -725,7 +724,6 @@ public static class ServiceCollectionExtensions
                 options.AutoTriggerGarbageCollection = false; // Let GC manage itself
                 options.MonitoringIntervalSeconds = 60; // Less frequent monitoring
                 options.CleanupStrategy = ResourceCleanupStrategy.Conservative;
-                options.EnableDisposableResourceTracking = false; // Reduce overhead
                 options.CollectDetailedMemoryStats = false;
             }),
             
@@ -738,7 +736,6 @@ public static class ServiceCollectionExtensions
                 options.ForceFullGarbageCollection = false;
                 options.MonitoringIntervalSeconds = 30;
                 options.CleanupStrategy = ResourceCleanupStrategy.Balanced;
-                options.EnableDisposableResourceTracking = true;
                 options.CollectDetailedMemoryStats = false;
             }),
             
@@ -750,7 +747,6 @@ public static class ServiceCollectionExtensions
                 options.AutoTriggerGarbageCollection = false; // Predictable behavior for debugging
                 options.MonitoringIntervalSeconds = 10; // Frequent monitoring for debugging
                 options.CleanupStrategy = ResourceCleanupStrategy.Conservative;
-                options.EnableDisposableResourceTracking = true; // Help find resource leaks
                 options.CollectDetailedMemoryStats = true; // Full diagnostics
             }),
             
@@ -809,7 +805,6 @@ public static class ServiceCollectionExtensions
                 options.ForceFullGarbageCollection = true;
                 options.MonitoringIntervalSeconds = 15; // Frequent monitoring
                 options.CleanupStrategy = ResourceCleanupStrategy.Aggressive;
-                options.EnableDisposableResourceTracking = true;
                 options.CollectDetailedMemoryStats = false; // Reduce overhead
             }),
             
@@ -821,7 +816,6 @@ public static class ServiceCollectionExtensions
                 options.AutoTriggerGarbageCollection = false; // Let GC manage itself
                 options.MonitoringIntervalSeconds = 60; // Less frequent monitoring
                 options.CleanupStrategy = ResourceCleanupStrategy.Conservative;
-                options.EnableDisposableResourceTracking = false; // Reduce overhead
                 options.CollectDetailedMemoryStats = false;
             }),
             
@@ -834,7 +828,6 @@ public static class ServiceCollectionExtensions
                 options.ForceFullGarbageCollection = false;
                 options.MonitoringIntervalSeconds = 30;
                 options.CleanupStrategy = ResourceCleanupStrategy.Balanced;
-                options.EnableDisposableResourceTracking = true;
                 options.CollectDetailedMemoryStats = false;
             }),
             
@@ -846,7 +839,6 @@ public static class ServiceCollectionExtensions
                 options.AutoTriggerGarbageCollection = false; // Predictable behavior for debugging
                 options.MonitoringIntervalSeconds = 10; // Frequent monitoring for debugging
                 options.CleanupStrategy = ResourceCleanupStrategy.Conservative;
-                options.EnableDisposableResourceTracking = true; // Help find resource leaks
                 options.CollectDetailedMemoryStats = true; // Full diagnostics
             }),
             

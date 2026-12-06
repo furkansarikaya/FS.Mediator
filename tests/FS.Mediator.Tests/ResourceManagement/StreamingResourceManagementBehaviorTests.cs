@@ -105,6 +105,19 @@ public class StreamingResourceManagementBehaviorTests
     }
 
     [Fact]
+    public async Task Stream_finishing_in_no_measurable_time_is_not_penalised_for_low_throughput()
+    {
+        // Regression: a duration of zero made the throughput 0 items/s, so the fastest possible stream
+        // lost the full 20-point low-throughput penalty and scored 80.
+        var f = new Fixture();
+
+        await f.ConsumeAsync(f.Source(5), Ct);
+
+        Assert.Contains("TotalDurationMinutes = 0,", f.Log.Single("Final streaming resource assessment").Message);
+        Assert.Equal(100, f.EfficiencyScore());
+    }
+
+    [Fact]
     public async Task Efficiency_score_penalises_memory_per_item_total_growth_and_low_throughput()
     {
         var f = new Fixture(o => o.MaxMemoryThresholdBytes = long.MaxValue);

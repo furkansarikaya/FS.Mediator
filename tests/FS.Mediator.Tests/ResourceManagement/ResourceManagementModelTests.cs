@@ -1,5 +1,7 @@
 using FS.Mediator.Features.ResourceManagement.Core;
+using System.Reflection;
 using FS.Mediator.Features.ResourceManagement.Models;
+using FS.Mediator.Features.ResourceManagement.Models.Options;
 
 namespace FS.Mediator.Tests.ResourceManagement;
 
@@ -33,9 +35,10 @@ public class ResourceManagementModelTests
     }
 
     [Fact]
-    public void System_garbage_collector_delegates_to_the_runtime()
+    public void System_garbage_collector_delegates_cheap_reads_to_the_runtime()
     {
-        // Only delegation is checked: no assertion depends on how much memory the process uses
+        // Only the cheap members are exercised: Collect and WaitForPendingFinalizers are thin passthroughs (excluded
+        // from coverage) whose cost would make this test's duration depend on the process heap.
         var gc = SystemGarbageCollector.Instance;
 
         Assert.Equal(GC.MaxGeneration, gc.MaxGeneration);
@@ -44,15 +47,20 @@ public class ResourceManagementModelTests
         var before = GC.CollectionCount(0);
         var observed = gc.CollectionCount(0);
         Assert.InRange(observed, before, GC.CollectionCount(0));
+    }
 
-        // Induced blocking collections always increment the collection count of the collected generations
-        var gen0 = GC.CollectionCount(0);
-        gc.Collect(0, GCCollectionMode.Forced, blocking: true);
-        Assert.True(GC.CollectionCount(0) > gen0);
+    [Theory]
+    // Strings, not nameof: referencing the obsolete members would raise CS0618
+    [InlineData("MaxTrackedDisposableResources")]
+    [InlineData("EnableDisposableResourceTracking")]
+    public void Disposable_tracking_options_are_marked_obsolete(string property)
+    {
+        // Neither behavior ever tracked disposables, so these settings had no effect; they are kept for source
+        // compatibility and flagged so callers learn that.
+        var attribute = typeof(ResourceManagementOptions).GetProperty(property)!.GetCustomAttribute<ObsoleteAttribute>();
 
-        var gen2 = GC.CollectionCount(2);
-        gc.Collect();
-        gc.WaitForPendingFinalizers();
-        Assert.True(GC.CollectionCount(2) > gen2);
+        Assert.NotNull(attribute);
+        Assert.False(attribute.IsError);
+        Assert.Contains("has no effect and will be removed in a future version", attribute.Message);
     }
 }

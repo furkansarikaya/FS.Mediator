@@ -20,14 +20,12 @@ public class ResourceManagementBehaviorTests
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     private sealed record Quiet;
-    private sealed record QuietUntracked;
     private sealed record ConservativeAuto;
     private sealed record ConservativeManual;
     private sealed record BalancedFull;
     private sealed record BalancedPartial;
     private sealed record AggressiveAuto;
-    private sealed record AggressiveManualTracked;
-    private sealed record AggressiveManualUntracked;
+    private sealed record AggressiveManual;
     private sealed record CustomActionFails;
     private sealed record GrowthRate;
     private sealed record Failing;
@@ -75,16 +73,6 @@ public class ResourceManagementBehaviorTests
         Assert.Equal(0, f.Gc.WaitForPendingFinalizersCalls);
         Assert.True(f.Log.Contains(LogLevel.Debug, "Starting resource monitoring for Quiet"));
         Assert.False(f.Log.Contains(LogLevel.Warning, "Resource pressure detected"));
-    }
-
-    [Fact]
-    public async Task No_pressure_without_disposable_tracking_skips_session_cleanup()
-    {
-        var f = new Fixture<QuietUntracked>(o => o.EnableDisposableResourceTracking = false);
-
-        Assert.Equal(42, await f.Handle(new QuietUntracked()));
-
-        Assert.False(f.Log.Contains(LogLevel.Debug, "Session cleanup completed"));
     }
 
     [Fact]
@@ -189,35 +177,19 @@ public class ResourceManagementBehaviorTests
     }
 
     [Fact]
-    public async Task Aggressive_without_auto_gc_still_sweeps_tracked_disposables()
+    public async Task Aggressive_without_auto_gc_only_waits_for_finalizers()
     {
-        var f = new Fixture<AggressiveManualTracked>(o =>
+        var f = new Fixture<AggressiveManual>(o =>
         {
             o.CleanupStrategy = ResourceCleanupStrategy.Aggressive;
             o.AutoTriggerGarbageCollection = false;
-            o.EnableDisposableResourceTracking = true;
         });
         f.Gc.TotalMemory = 600 * Mb;
 
-        Assert.Equal(42, await f.Run(new AggressiveManualTracked()));
+        Assert.Equal(42, await f.Run(new AggressiveManual()));
 
         Assert.Equal(0, f.Gc.CollectCalls);
-        Assert.Equal(2, f.Log.Count(LogLevel.Debug, "Aggressive cleanup applied"));
-        Assert.False(f.Log.Contains(LogLevel.Information, "abandoned disposable resources"));
-    }
-
-    [Fact]
-    public async Task Aggressive_without_tracking_skips_disposable_sweep()
-    {
-        var f = new Fixture<AggressiveManualUntracked>(o =>
-        {
-            o.CleanupStrategy = ResourceCleanupStrategy.Aggressive;
-            o.EnableDisposableResourceTracking = false;
-        });
-        f.Gc.TotalMemory = 600 * Mb;
-
-        Assert.Equal(42, await f.Run(new AggressiveManualUntracked()));
-
+        Assert.Equal(2, f.Gc.WaitForPendingFinalizersCalls);
         Assert.Equal(2, f.Log.Count(LogLevel.Debug, "Aggressive cleanup applied"));
     }
 

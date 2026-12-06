@@ -494,11 +494,15 @@ public class StreamingResourceManagementBehavior<TRequest, TResponse>(
             score -= Math.Min(25, (memoryGrowthMB - 100) / 10); // Up to 25 point penalty
         }
         
-        // Penalize low throughput (less than 1 item per second)
-        var itemsPerSecond = totalDuration.TotalSeconds > 0 ? session.ItemsProcessed / totalDuration.TotalSeconds : 0;
-        if (itemsPerSecond < 1.0)
+        // Penalize low throughput (less than 1 item per second). A stream that finished in no measurable time has no
+        // meaningful throughput: it was as fast as it gets, so it must not be scored as if it produced 0 items/s.
+        if (totalDuration.TotalSeconds > 0)
         {
-            score -= Math.Min(20, (1.0 - itemsPerSecond) * 20); // Up to 20 point penalty
+            var itemsPerSecond = session.ItemsProcessed / totalDuration.TotalSeconds;
+            if (itemsPerSecond < 1.0)
+            {
+                score -= Math.Min(20, (1.0 - itemsPerSecond) * 20); // Up to 20 point penalty
+            }
         }
         
         return Math.Max(0, score); // Ensure score doesn't go below 0

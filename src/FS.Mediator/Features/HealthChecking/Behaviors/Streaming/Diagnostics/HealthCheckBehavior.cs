@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using FS.Mediator.Features.HealthChecking.Models;
@@ -21,6 +22,7 @@ namespace FS.Mediator.Features.HealthChecking.Behaviors.Streaming.Diagnostics;
 /// - Real-time performance monitoring (throughput, latency)
 /// - Resource usage tracking (memory, GC pressure)
 /// - Health status assessment with configurable thresholds
+/// - Timer-driven stall detection, so a stream that stops producing items is reported while it is stuck
 /// - Integration with monitoring systems through IStreamHealthReporter
 /// - Detailed diagnostic information collection
 /// 
@@ -68,6 +70,15 @@ public class HealthCheckBehavior<TRequest, TResponse>(
         // background task would keep draining the upstream stream into the unbounded channel forever.
         using var producerCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var producerToken = producerCts.Token;
+
+        // Stall detection runs on a timer for as long as the stream is open: a stalled upstream produces no items, so a
+        // check that only ran when an item arrived would never see the stall. Disposed when the stream ends or the
+        // consumer leaves early.
+        var stallState = new StallState();
+        var stallCheckPeriod = TimeSpan.FromSeconds(
+            Math.Max(1, Math.Min(options.HealthCheckIntervalSeconds, options.StallDetectionThresholdSeconds)));
+        using var stallTimer = _timeProvider.CreateTimer(
+            _ => CheckForStall(healthMetrics, stallState, producerToken), null, stallCheckPeriod, stallCheckPeriod);
 
         // Health monitoring task runs in background with full error handling capability
         var monitoringTask = Task.Run(async () =>
@@ -197,6 +208,64 @@ public class HealthCheckBehavior<TRequest, TResponse>(
         }
     }
     
+    /// <summary>
+    /// Timer callback: reports a stall once per stall, i.e. once for each last-item time that is older than
+    /// <see cref="HealthCheckBehaviorOptions.StallDetectionThresholdSeconds"/>. A stream that has not produced its
+    /// first item yet is not considered stalled (that is startup latency).
+    /// </summary>
+    private void CheckForStall(StreamHealthMetrics metrics, StallState state, CancellationToken cancellationToken)
+    {
+        HealthWarning warning;
+        lock (state)
+        {
+            var lastItemTime = metrics.LastItemTime;
+            var idle = UtcNow - lastItemTime;
+            if (metrics.TotalItems == 0
+                || idle < TimeSpan.FromSeconds(options.StallDetectionThresholdSeconds)
+                || state.ReportedFor == lastItemTime)
+            {
+                return;
+            }
+
+            state.ReportedFor = lastItemTime;
+            warning = new HealthWarning
+            {
+                Timestamp = UtcNow,
+                Type = HealthWarningType.StreamStalled,
+                Message = string.Create(CultureInfo.InvariantCulture, $"No items processed for {idle.TotalSeconds:F1} seconds"),
+                Recommendation = "Check whether the upstream source is blocked, waiting on a slow dependency or deadlocked"
+            };
+            metrics.HealthWarnings.Add(warning);
+            // A stall is at least a warning; never downgrade a worse status from an earlier assessment
+            metrics.HealthStatus = (StreamHealthStatus)Math.Max((int)metrics.HealthStatus, (int)StreamHealthStatus.Warning);
+
+            logger.LogWarning("Stream {CorrelationId} has stalled: no items for {IdleSeconds} seconds (threshold {ThresholdSeconds}s)",
+                metrics.CorrelationId, Math.Round(idle.TotalSeconds, 1), options.StallDetectionThresholdSeconds);
+        }
+
+        _ = ReportStallAsync(metrics, warning, cancellationToken);
+    }
+
+    private async Task ReportStallAsync(StreamHealthMetrics metrics, HealthWarning warning, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await healthReporter.ReportCriticalIssueAsync(metrics, warning, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            // Runs on a timer thread: nobody awaits this task, so a failing reporter must not become an unobserved exception
+            logger.LogError(ex, "Failed to report stall for stream {CorrelationId}", metrics.CorrelationId);
+        }
+    }
+
+    /// <summary>Per-stream state of the stall-detection timer.</summary>
+    private sealed class StallState
+    {
+        /// <summary>Last-item time of the stall that was already reported.</summary>
+        public DateTime? ReportedFor { get; set; }
+    }
+
     /// <summary>
     /// Handles memory pressure situations by triggering garbage collection if needed.
     /// This is an optional feature that can help with memory-intensive streaming operations.

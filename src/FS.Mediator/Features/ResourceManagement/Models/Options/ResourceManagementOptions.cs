@@ -97,25 +97,19 @@ public class ResourceManagementOptions
     public bool CollectDetailedMemoryStats { get; set; } = false;
     
     /// <summary>
-    /// Gets or sets the maximum number of concurrent disposable resources to track.
-    /// The behavior can track IDisposable resources and ensure they're properly cleaned up.
-    /// Default is 1000 resources.
-    /// 
-    /// Higher values provide better tracking but use more memory.
-    /// Set to 0 to disable resource tracking.
+    /// Obsolete: has no effect. Neither the request nor the streaming resource management behavior tracks
+    /// <see cref="IDisposable"/> resources, so there is no tracking limit to configure.
+    /// Default is 1000; the value is ignored.
     /// </summary>
+    [Obsolete("MaxTrackedDisposableResources has no effect and will be removed in a future version.")]
     public int MaxTrackedDisposableResources { get; set; } = 1000;
-    
+
     /// <summary>
-    /// Gets or sets whether to track and clean up abandoned disposable resources.
-    /// This helps prevent resource leaks from handlers that forget to dispose resources.
-    /// Default is true.
-    /// 
-    /// When enabled, the behavior will:
-    /// - Track IDisposable objects created during request processing
-    /// - Automatically dispose them if not disposed by the handler
-    /// - Log warnings about undisposed resources
+    /// Obsolete: has no effect. Neither the request nor the streaming resource management behavior tracks or
+    /// disposes <see cref="IDisposable"/> resources created by handlers; dispose them in the handler instead.
+    /// Default is true; the value is ignored.
     /// </summary>
+    [Obsolete("EnableDisposableResourceTracking has no effect and will be removed in a future version.")]
     public bool EnableDisposableResourceTracking { get; set; } = true;
     
     /// <summary>

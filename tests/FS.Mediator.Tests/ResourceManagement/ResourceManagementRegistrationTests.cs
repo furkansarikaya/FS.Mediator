@@ -41,18 +41,18 @@ public class ResourceManagementRegistrationTests
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    public static TheoryData<ResourceManagementPreset, long, long, bool, bool, int, ResourceCleanupStrategy, bool, bool> Presets => new()
+    public static TheoryData<ResourceManagementPreset, long, long, bool, bool, int, ResourceCleanupStrategy, bool> Presets => new()
     {
-        { ResourceManagementPreset.MemoryConstrained, 256_000_000, 5_000_000, true, true, 15, ResourceCleanupStrategy.Aggressive, true, false },
-        { ResourceManagementPreset.HighPerformance, 1_000_000_000, 50_000_000, false, false, 60, ResourceCleanupStrategy.Conservative, false, false },
-        { ResourceManagementPreset.Balanced, 512_000_000, 10_000_000, true, false, 30, ResourceCleanupStrategy.Balanced, true, false },
-        { ResourceManagementPreset.Development, 2_000_000_000, 100_000_000, false, false, 10, ResourceCleanupStrategy.Conservative, true, true },
+        { ResourceManagementPreset.MemoryConstrained, 256_000_000, 5_000_000, true, true, 15, ResourceCleanupStrategy.Aggressive, false },
+        { ResourceManagementPreset.HighPerformance, 1_000_000_000, 50_000_000, false, false, 60, ResourceCleanupStrategy.Conservative, false },
+        { ResourceManagementPreset.Balanced, 512_000_000, 10_000_000, true, false, 30, ResourceCleanupStrategy.Balanced, false },
+        { ResourceManagementPreset.Development, 2_000_000_000, 100_000_000, false, false, 10, ResourceCleanupStrategy.Conservative, true },
         // Unknown values fall back to the defaults
-        { (ResourceManagementPreset)99, 512_000_000, 10_000_000, false, false, 30, ResourceCleanupStrategy.Conservative, true, false },
+        { (ResourceManagementPreset)99, 512_000_000, 10_000_000, false, false, 30, ResourceCleanupStrategy.Conservative, false },
     };
 
     private static void AssertOptions(ResourceManagementOptions o, long maxMemory, long growthRate, bool autoGc, bool fullGc,
-        int interval, ResourceCleanupStrategy strategy, bool tracking, bool detailed)
+        int interval, ResourceCleanupStrategy strategy, bool detailed)
     {
         Assert.Equal(maxMemory, o.MaxMemoryThresholdBytes);
         Assert.Equal(growthRate, o.MemoryGrowthRateThresholdBytesPerSecond);
@@ -60,29 +60,28 @@ public class ResourceManagementRegistrationTests
         Assert.Equal(fullGc, o.ForceFullGarbageCollection);
         Assert.Equal(interval, o.MonitoringIntervalSeconds);
         Assert.Equal(strategy, o.CleanupStrategy);
-        Assert.Equal(tracking, o.EnableDisposableResourceTracking);
         Assert.Equal(detailed, o.CollectDetailedMemoryStats);
     }
 
     [Theory]
     [MemberData(nameof(Presets))]
     public async Task Request_preset_configures_options_and_runs_requests(ResourceManagementPreset preset, long maxMemory, long growthRate,
-        bool autoGc, bool fullGc, int interval, ResourceCleanupStrategy strategy, bool tracking, bool detailed)
+        bool autoGc, bool fullGc, int interval, ResourceCleanupStrategy strategy, bool detailed)
     {
         var host = TestHost.Build(s => s.AddResourceManagementBehavior(preset));
 
-        AssertOptions(host.Services.GetRequiredService<ResourceManagementOptions>(), maxMemory, growthRate, autoGc, fullGc, interval, strategy, tracking, detailed);
+        AssertOptions(host.Services.GetRequiredService<ResourceManagementOptions>(), maxMemory, growthRate, autoGc, fullGc, interval, strategy, detailed);
         Assert.Equal(1, await host.Mediator.SendAsync(new ResourcePing(), Ct));
     }
 
     [Theory]
     [MemberData(nameof(Presets))]
     public async Task Streaming_preset_configures_options_and_runs_streams(ResourceManagementPreset preset, long maxMemory, long growthRate,
-        bool autoGc, bool fullGc, int interval, ResourceCleanupStrategy strategy, bool tracking, bool detailed)
+        bool autoGc, bool fullGc, int interval, ResourceCleanupStrategy strategy, bool detailed)
     {
         var host = TestHost.Build(s => s.AddStreamingResourceManagementBehavior(preset));
 
-        AssertOptions(host.Services.GetRequiredService<StreamingResourceManagementOptions>(), maxMemory, growthRate, autoGc, fullGc, interval, strategy, tracking, detailed);
+        AssertOptions(host.Services.GetRequiredService<StreamingResourceManagementOptions>(), maxMemory, growthRate, autoGc, fullGc, interval, strategy, detailed);
         Assert.Equal([1, 2, 3], await host.Mediator.CreateStream(new ResourceNumbers(), Ct).ToListAsync(Ct));
     }
 
