@@ -47,7 +47,9 @@ public sealed class AssemblyWarmUp : IAsyncLifetime
         await foreach (var _ in host.Mediator.CreateStream(new WarmUpStream(), CancellationToken.None)) { }
         await foreach (var _ in host.Mediator.CreateStream(new WarmUpIntStream(), CancellationToken.None)) { }
         await foreach (var _ in host.Mediator.CreateStream((object)new WarmUpStream(), CancellationToken.None)) { }
+        await host.Mediator.SendAsync(new WarmUpVoidRequest(), CancellationToken.None);
         await host.Mediator.PublishAsync(new WarmUpNotification(), CancellationToken.None);
+        await host.Mediator.PublishAsync((object)new WarmUpNotification(), CancellationToken.None);
 
         // The first exception thrown and caught across async/iterator frames pays a one-off cost (stack trace
         // capture, exception dispatch); warm the failure paths too.
@@ -67,6 +69,13 @@ public sealed record WarmUpRequest : IRequest<string>;
 public sealed class WarmUpRequestHandler : IRequestHandler<WarmUpRequest, string>
 {
     public Task<string> HandleAsync(WarmUpRequest request, CancellationToken cancellationToken = default) => Task.FromResult("warm");
+}
+
+public sealed record WarmUpVoidRequest : IRequest;
+
+public sealed class WarmUpVoidRequestHandler : IRequestHandler<WarmUpVoidRequest>
+{
+    public Task HandleAsync(WarmUpVoidRequest request, CancellationToken cancellationToken = default) => Task.CompletedTask;
 }
 
 public sealed record WarmUpStream : IStreamRequest<string>;

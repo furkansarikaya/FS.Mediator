@@ -69,6 +69,30 @@ public sealed class RegScanOtherRequestHandler : IRequestHandler<RegScanOtherReq
         => Task.FromResult(request.Value);
 }
 
+public record RegScanVoidRequest : IRequest;
+
+/// <summary>A void request handler next to a notification handler, so both scans see one class.</summary>
+public sealed class RegScanVoidRequestHandler(RegScanCounter counter) :
+    IRequestHandler<RegScanVoidRequest>,
+    INotificationHandler<RegScanVoidNotification>,
+    IComparable<RegScanVoidRequestHandler>,
+    IDisposable
+{
+    public Task HandleAsync(RegScanVoidRequest request, CancellationToken cancellationToken = default)
+    {
+        counter.Hit();
+        return Task.CompletedTask;
+    }
+
+    public Task HandleAsync(RegScanVoidNotification notification, CancellationToken cancellationToken = default)
+        => Task.CompletedTask;
+
+    public int CompareTo(RegScanVoidRequestHandler? other) => 0;
+    public void Dispose() { }
+}
+
+public record RegScanVoidNotification : INotification;
+
 // ---- Types the scan must skip ----
 
 public abstract class RegScanAbstractHandler : INotificationHandler<RegScanNotification>
@@ -101,6 +125,12 @@ public sealed class RegScanOpenGenericRequestHandler<TRequest> : IRequestHandler
 {
     public Task<string> HandleAsync(TRequest request, CancellationToken cancellationToken = default)
         => Task.FromResult("open");
+}
+
+public sealed class RegScanOpenGenericVoidRequestHandler<TRequest> : IRequestHandler<TRequest>
+    where TRequest : IRequest
+{
+    public Task HandleAsync(TRequest request, CancellationToken cancellationToken = default) => Task.CompletedTask;
 }
 
 public sealed class RegScanOpenGenericValidator<TRequest> : IValidator<TRequest>

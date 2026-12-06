@@ -130,42 +130,30 @@ public class StreamingExceptionHandlingBehavior<TRequest, TResponse>(
 
     /// <summary>
     /// Attempts to resolve and invoke an exception handler for the streaming exception.
-    /// Walks the exception type hierarchy from most specific to least specific,
-    /// using dynamic type construction since the exception type is only known at runtime.
+    /// Walks the exception type hierarchy from most specific to least specific; the closed handler types for each
+    /// exception type are built once and cached, so no reflection happens per call.
     /// </summary>
     private async Task<bool> TryHandleStreamExceptionAsync(
         TRequest request,
         Exception exception,
         CancellationToken cancellationToken)
     {
-        var exceptionType = exception.GetType();
-
-        while (exceptionType != null && exceptionType != typeof(object))
+        foreach (var invoker in ExceptionHandlerInvoker<TRequest, object>.ChainFor(exception.GetType()))
         {
-            var handlerType = typeof(IExceptionHandler<,,>).MakeGenericType(
-                typeof(TRequest), typeof(object), exceptionType);
-
-            var handler = _serviceProvider.GetService(handlerType);
+            var handler = _serviceProvider.GetService(invoker.HandlerType);
             if (handler != null)
             {
                 var context = new ExceptionHandlingContext<TRequest, object>(request, exception);
-                var handleMethod = handlerType.GetMethod(nameof(IExceptionHandler<TRequest, object, Exception>.HandleAsync));
-                if (handleMethod != null)
+                await invoker.InvokeAsync(handler, context, exception, cancellationToken);
+
+                if (_options.LogHandledExceptions)
                 {
-                    var task = (Task)handleMethod.InvokeUnwrapped(handler, [context, exception, cancellationToken])!;
-                    await task;
-
-                    if (_options.LogHandledExceptions)
-                    {
-                        _logger.LogWarning(exception, "Streaming exception handled for {RequestName} by {ExceptionType} handler",
-                            typeof(TRequest).Name, exception.GetType().Name);
-                    }
-
-                    return context.IsHandled;
+                    _logger.LogWarning(exception, "Streaming exception handled for {RequestName} by {ExceptionType} handler",
+                        typeof(TRequest).Name, exception.GetType().Name);
                 }
-            }
 
-            exceptionType = exceptionType.BaseType;
+                return context.IsHandled;
+            }
         }
 
         return false;

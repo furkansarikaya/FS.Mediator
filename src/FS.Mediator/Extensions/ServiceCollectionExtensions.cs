@@ -14,6 +14,8 @@ using FS.Mediator.Features.Logging.Behaviors;
 using FS.Mediator.Features.Logging.Behaviors.Streaming;
 using FS.Mediator.Features.Logging.Models.Options;
 using FS.Mediator.Features.NotificationHandling.Core;
+using FS.Mediator.Features.NotificationHandling.Models.Enums;
+using FS.Mediator.Features.NotificationHandling.Publishers;
 using FS.Mediator.Features.Performance.Behaviors;
 using FS.Mediator.Features.Performance.Behaviors.Streaming;
 using FS.Mediator.Features.Performance.Models.Options;
@@ -74,6 +76,8 @@ public static class ServiceCollectionExtensions
         services.TryAddScoped<ServiceFactory>(provider => serviceType => provider.GetService(serviceType)!);
         services.TryAddScoped<ServiceFactoryCollection>(provider => 
             serviceType => provider.GetServices(serviceType)!);
+        // Parallel publishing is the default; AddNotificationPublisher replaces it, before or after this call.
+        services.TryAddSingleton<INotificationPublisher, ParallelNotificationPublisher>();
 
         // Register handlers, interceptors, and cross-cutting concern implementations
         RegisterHandlers(services, assemblies);
@@ -1519,6 +1523,55 @@ public static class ServiceCollectionExtensions
 
     #endregion
 
+    #region Notification Publishing
+
+    /// <summary>
+    /// Replaces the notification publisher with <typeparamref name="TPublisher"/>, resolved from the container.
+    /// The publisher decides how the handlers of a published notification run (in parallel, one by one, how failures
+    /// are reported). Without this call <see cref="ParallelNotificationPublisher"/> is used.
+    /// Can be called before or after <see cref="AddFSMediator"/>; the last call wins.
+    /// </summary>
+    /// <typeparam name="TPublisher">The publisher implementation.</typeparam>
+    /// <param name="services">The service collection to register with.</param>
+    /// <param name="serviceLifetime">The publisher's lifetime (default is Singleton). Use Scoped when it depends on
+    /// scoped services.</param>
+    /// <returns>The service collection for chaining.</returns>
+    public static IServiceCollection AddNotificationPublisher<TPublisher>(
+        this IServiceCollection services,
+        ServiceLifetime serviceLifetime = ServiceLifetime.Singleton)
+        where TPublisher : class, INotificationPublisher
+    {
+        services.RemoveAll<INotificationPublisher>();
+        services.Add(new ServiceDescriptor(typeof(INotificationPublisher), typeof(TPublisher), serviceLifetime));
+        return services;
+    }
+
+    /// <summary>
+    /// Replaces the notification publisher with one of the built-in strategies:
+    /// <see cref="NotificationPublishStrategy.Parallel"/> (the default),
+    /// <see cref="NotificationPublishStrategy.Sequential"/> (in registration order, stops at the first exception) or
+    /// <see cref="NotificationPublishStrategy.SequentialContinueOnException"/> (in registration order, runs every
+    /// handler, then throws an <see cref="AggregateException"/> with all failures).
+    /// Can be called before or after <see cref="AddFSMediator"/>; the last call wins.
+    /// </summary>
+    /// <param name="services">The service collection to register with.</param>
+    /// <param name="strategy">The publish strategy.</param>
+    /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="strategy"/> is not a defined value.</exception>
+    public static IServiceCollection AddNotificationPublisher(this IServiceCollection services, NotificationPublishStrategy strategy)
+    {
+        return strategy switch
+        {
+            NotificationPublishStrategy.Parallel => services.AddNotificationPublisher<ParallelNotificationPublisher>(),
+            NotificationPublishStrategy.Sequential => services.AddNotificationPublisher<SequentialNotificationPublisher>(),
+            NotificationPublishStrategy.SequentialContinueOnException =>
+                services.AddNotificationPublisher<SequentialContinueOnExceptionNotificationPublisher>(),
+            _ => throw new ArgumentOutOfRangeException(nameof(strategy), strategy, "Unknown notification publish strategy.")
+        };
+    }
+
+    #endregion
+
     #region Private Helper Methods
 
     /// <summary>
@@ -1534,7 +1587,8 @@ public static class ServiceCollectionExtensions
         {
             var interfaces = handlerType.GetInterfaces()
                 .Where(i => i.IsGenericType && 
-                           (i.GetGenericTypeDefinition() == typeof(IRequestHandler<,>) || 
+                           (i.GetGenericTypeDefinition() == typeof(IRequestHandler<,>) ||
+                            i.GetGenericTypeDefinition() == typeof(IRequestHandler<>) ||
                             i.GetGenericTypeDefinition() == typeof(IStreamRequestHandler<,>) ||
                             i.GetGenericTypeDefinition() == typeof(INotificationHandler<>)))
                 .ToList();
@@ -1594,6 +1648,7 @@ public static class ServiceCollectionExtensions
             .Where(type => type.GetInterfaces()
                 .Any(i => i.IsGenericType && 
                          (i.GetGenericTypeDefinition() == typeof(IRequestHandler<,>) ||
+                          i.GetGenericTypeDefinition() == typeof(IRequestHandler<>) ||
                           i.GetGenericTypeDefinition() == typeof(IStreamRequestHandler<,>) ||
                           i.GetGenericTypeDefinition() == typeof(INotificationHandler<>))));
     }

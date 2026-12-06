@@ -151,6 +151,21 @@ public class AddFSMediatorTests
     }
 
     [Fact]
+    public async Task Registers_void_request_handlers_once_and_skips_open_generic_ones()
+    {
+        var services = ScanTestAssembly().AddFSMediator(typeof(AddFSMediatorTests).Assembly);
+
+        AssertScoped(services, typeof(IRequestHandler<RegScanVoidRequest>), typeof(RegScanVoidRequestHandler));
+        AssertScoped(services, typeof(INotificationHandler<RegScanVoidNotification>), typeof(RegScanVoidRequestHandler));
+        Assert.Equal(2, services.Count(d => d.ImplementationType == typeof(RegScanVoidRequestHandler)));
+        Assert.DoesNotContain(services, d => d.ImplementationType == typeof(RegScanOpenGenericVoidRequestHandler<>));
+
+        var host = TestHost.Build(s => s.AddSingleton<RegScanCounter>());
+        await host.Mediator.SendAsync(new RegScanVoidRequest(), Ct);
+        Assert.Equal(1, host.Services.GetRequiredService<RegScanCounter>().Count);
+    }
+
+    [Fact]
     public void Registers_validators_for_each_validated_request()
     {
         var services = ScanTestAssembly();

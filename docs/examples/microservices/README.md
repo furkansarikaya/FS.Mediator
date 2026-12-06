@@ -21,25 +21,31 @@ FS.Mediator excels in microservices architectures by:
 
 ```csharp
 // OrderService.cs
+// A command without a result: implement IRequest and handle it with IRequestHandler<TRequest>.
 public record PlaceOrderCommand(Guid OrderId, List<OrderItem> Items) : IRequest;
 
-public class OrderService
+public class PlaceOrderHandler(IMediator mediator) : IRequestHandler<PlaceOrderCommand>
 {
-    private readonly IMediator _mediator;
-    
-    public async Task ProcessOrder(Order order)
+    public async Task HandleAsync(PlaceOrderCommand command, CancellationToken ct = default)
     {
-        await _mediator.Send(new PlaceOrderCommand(order.Id, order.Items));
+        // Order placement logic
+        await mediator.PublishAsync(new OrderCreated(command.OrderId), ct);
     }
 }
 
-// InventoryService.cs
-public class ReserveInventoryHandler : INotificationHandler<OrderCreated>
+public class OrderService(IMediator mediator)
 {
-    public async Task Handle(OrderCreated notification, CancellationToken ct)
+    public Task ProcessOrder(Order order, CancellationToken ct = default)
+        => mediator.SendAsync(new PlaceOrderCommand(order.Id, order.Items), ct);
+}
+
+// InventoryService.cs
+public class ReserveInventoryHandler(IMediator mediator) : INotificationHandler<OrderCreated>
+{
+    public async Task HandleAsync(OrderCreated notification, CancellationToken ct = default)
     {
         // Inventory reservation logic
-        await _mediator.Publish(new InventoryReserved(notification.OrderId));
+        await mediator.PublishAsync(new InventoryReserved(notification.OrderId), ct);
     }
 }
 ```
@@ -47,8 +53,9 @@ public class ReserveInventoryHandler : INotificationHandler<OrderCreated>
 ## Key Features for Microservices
 
 ### 1. Cross-Service Communication
-- **Request/Response**: `IMediator.Send()` for direct service calls
-- **Event Publishing**: `IMediator.Publish()` for pub/sub patterns
+- **Request/Response**: `IMediator.SendAsync()` for direct service calls (`IRequest<TResponse>`, or `IRequest` for commands without a result)
+- **Event Publishing**: `IMediator.PublishAsync()` for pub/sub patterns. Handlers run in parallel by default; use
+  `services.AddNotificationPublisher(NotificationPublishStrategy.Sequential)` to run them one by one in registration order
 - **Streaming**: `IMediator.CreateStream()` for real-time data flows
 
 ### 2. Resilience Patterns
@@ -66,10 +73,10 @@ sequenceDiagram
 ### 3. Monitoring & Observability
 
 ```csharp
-// Configure health checks
-services.AddFSMediator()
-    .AddPipelineBehavior<MetricsBehavior>()
-    .AddPipelineBehavior<LoggingBehavior>();
+// Configure observability: the first registered behavior is the outermost
+services.AddFSMediator(typeof(Program).Assembly)
+    .AddPipelineBehavior(typeof(MetricsBehavior<,>))
+    .AddLoggingBehavior();
 ```
 
 ## Best Practices

@@ -28,6 +28,28 @@ public interface IMediator
     /// <returns>A task representing the asynchronous operation.</returns>
     /// <exception cref="HandlerNotFoundException">Thrown when no handler is found for the request type.</exception>
     Task SendAsync(IRequest<Unit> request, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Sends a void request (one implementing <see cref="IRequest"/>) to its <see cref="IRequestHandler{TRequest}"/>.
+    /// <para>
+    /// The request runs through the full pipeline as <c>&lt;TRequest, Unit&gt;</c>: typed request interceptors
+    /// (<c>IRequestInterceptor&lt;TRequest, Unit&gt;</c>), global interceptors, pipeline behaviors (validation,
+    /// pre/post processors, exception handling, retry, ...) and response interceptors. The handler is resolved for the
+    /// request's runtime type; when no <see cref="IRequestHandler{TRequest}"/> is registered, an
+    /// <see cref="IRequestHandler{TRequest, TResponse}"/> of <see cref="Unit"/> is used if there is one.
+    /// </para>
+    /// <para>
+    /// Requests implementing <see cref="IRequest{TResponse}"/> keep binding to
+    /// <see cref="SendAsync{TResponse}(IRequest{TResponse}, CancellationToken)"/> and
+    /// <see cref="SendAsync(IRequest{Unit}, CancellationToken)"/>; this overload only applies to <see cref="IRequest"/>.
+    /// </para>
+    /// </summary>
+    /// <typeparam name="TRequest">The type of the void request.</typeparam>
+    /// <param name="request">The request to send.</param>
+    /// <param name="cancellationToken">A cancellation token to cancel the operation.</param>
+    /// <returns>A task that completes when the request has been handled.</returns>
+    /// <exception cref="HandlerNotFoundException">Thrown when no handler is found for the request type.</exception>
+    Task SendAsync<TRequest>(TRequest request, CancellationToken cancellationToken = default) where TRequest : IRequest;
     
     /// <summary>
     /// Creates a data stream from a streaming request and returns results as they become available.
