@@ -7,6 +7,23 @@ namespace FS.Mediator.Features.ResourceManagement.Models;
 public class ResourcePressureContext
 {
     /// <summary>
+    /// Creates a context whose <see cref="PressureDetectedAt"/> defaults to the current system time.
+    /// </summary>
+    public ResourcePressureContext() : this(TimeProvider.System)
+    {
+    }
+
+    /// <summary>
+    /// Creates a context whose <see cref="PressureDetectedAt"/> defaults to the current time of <paramref name="timeProvider"/>.
+    /// </summary>
+    /// <param name="timeProvider">Clock used for the default detection timestamp.</param>
+    public ResourcePressureContext(TimeProvider timeProvider)
+    {
+        ArgumentNullException.ThrowIfNull(timeProvider);
+        PressureDetectedAt = timeProvider.GetUtcNow().UtcDateTime;
+    }
+
+    /// <summary>
     /// Gets the current memory usage in bytes.
     /// </summary>
     public long CurrentMemoryUsage { get; init; }
@@ -34,7 +51,7 @@ public class ResourcePressureContext
     /// <summary>
     /// Gets the timestamp when resource pressure was detected.
     /// </summary>
-    public DateTime PressureDetectedAt { get; init; } = DateTime.UtcNow;
+    public DateTime PressureDetectedAt { get; init; }
     
     /// <summary>
     /// Gets custom properties that can be set by the resource management behavior.

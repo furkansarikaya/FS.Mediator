@@ -4,6 +4,7 @@ using FS.Mediator.Features.HealthChecking.Models;
 using FS.Mediator.Features.HealthChecking.Models.Enums;
 using FS.Mediator.Features.HealthChecking.Models.Options;
 using FS.Mediator.Features.HealthChecking.Services;
+using FS.Mediator.Features.ResourceManagement.Core;
 using FS.Mediator.Features.StreamHandling.Core;
 using Microsoft.Extensions.Logging;
 
@@ -32,17 +33,25 @@ namespace FS.Mediator.Features.HealthChecking.Behaviors.Streaming.Diagnostics;
 public class HealthCheckBehavior<TRequest, TResponse>(
     ILogger<HealthCheckBehavior<TRequest, TResponse>> logger,
     HealthCheckBehaviorOptions options,
-    IStreamHealthReporter healthReporter)
+    IStreamHealthReporter healthReporter,
+    TimeProvider? timeProvider = null,
+    IGarbageCollector? garbageCollector = null)
     : IStreamPipelineBehavior<TRequest, TResponse>
     where TRequest : IStreamRequest<TResponse>
 {
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+    private readonly IGarbageCollector _gc = garbageCollector ?? SystemGarbageCollector.Instance;
+
+    private DateTime UtcNow => _timeProvider.GetUtcNow().UtcDateTime;
+
+    /// <inheritdoc />
     public async IAsyncEnumerable<TResponse> HandleAsync(
         TRequest request, 
         StreamRequestHandlerDelegate<TResponse> next,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         // Initialize health metrics for this stream instance
-        var healthMetrics = new StreamHealthMetrics
+        var healthMetrics = new StreamHealthMetrics(_timeProvider, _gc, options)
         {
             RequestTypeName = typeof(TRequest).Name
         };
@@ -55,24 +64,29 @@ public class HealthCheckBehavior<TRequest, TResponse>(
         var reader = channel.Reader;
         var writer = channel.Writer;
 
+        // Stops the producer when the consumer stops enumerating early (break / dispose); otherwise the
+        // background task would keep draining the upstream stream into the unbounded channel forever.
+        using var producerCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var producerToken = producerCts.Token;
+
         // Health monitoring task runs in background with full error handling capability
         var monitoringTask = Task.Run(async () =>
         {
-            var lastHealthCheck = DateTime.UtcNow;
+            var lastHealthCheck = UtcNow;
             
             try
             {
                 // Process the stream while continuously monitoring health
-                await foreach (var item in next(cancellationToken))
+                await foreach (var item in next(producerToken))
                 {
                     // Record that we successfully processed an item
                     healthMetrics.RecordItemProcessed();
                     
                     // Perform periodic health assessments
-                    var now = DateTime.UtcNow;
+                    var now = UtcNow;
                     if ((now - lastHealthCheck).TotalSeconds >= options.HealthCheckIntervalSeconds)
                     {
-                        await PerformHealthCheckAsync(healthMetrics, cancellationToken);
+                        await PerformHealthCheckAsync(healthMetrics, producerToken);
                         lastHealthCheck = now;
                     }
                     
@@ -83,12 +97,12 @@ public class HealthCheckBehavior<TRequest, TResponse>(
                     }
                     
                     // Write item to channel for consumption
-                    await writer.WriteAsync(item, cancellationToken).ConfigureAwait(false);
+                    await writer.WriteAsync(item, producerToken).ConfigureAwait(false);
                 }
                 
                 // Stream completed successfully - perform final health assessment
                 healthMetrics.HealthStatus = StreamHealthStatus.Healthy;
-                await PerformFinalHealthReportAsync(healthMetrics, cancellationToken);
+                await PerformFinalHealthReportAsync(healthMetrics, producerToken);
                 
                 logger.LogInformation("Health monitoring completed for stream {CorrelationId}. Final status: {HealthStatus}, Items processed: {ItemCount}",
                     healthMetrics.CorrelationId, healthMetrics.HealthStatus, healthMetrics.TotalItems);
@@ -109,14 +123,14 @@ public class HealthCheckBehavior<TRequest, TResponse>(
                 // Report critical issue
                 var criticalWarning = new HealthWarning
                 {
-                    Timestamp = DateTime.UtcNow,
+                    Timestamp = UtcNow,
                     Type = HealthWarningType.ErrorOccurred,
                     Message = "Stream processing failed with unhandled exception",
                     Details = ex.ToString(),
                     Recommendation = "Review error details and consider implementing retry logic or error handling"
                 };
                 
-                await healthReporter.ReportCriticalIssueAsync(healthMetrics, criticalWarning, cancellationToken);
+                await healthReporter.ReportCriticalIssueAsync(healthMetrics, criticalWarning, producerToken);
                 
                 logger.LogError(ex, "Health monitoring detected stream failure for {CorrelationId} after processing {ItemCount} items",
                     healthMetrics.CorrelationId, healthMetrics.TotalItems);
@@ -128,17 +142,25 @@ public class HealthCheckBehavior<TRequest, TResponse>(
                 // Always close the channel to signal completion
                 writer.Complete();
             }
-        }, cancellationToken);
+        }, producerToken);
 
-        // Yield items from channel - this is completely safe and has no error handling
-        // The health monitoring happens entirely in the background task
-        await foreach (var item in reader.ReadAllAsync(cancellationToken))
+        try
         {
-            yield return item; // ← Safe yielding with comprehensive health monitoring in background
-        }
+            // Yield items from channel - this is completely safe and has no error handling
+            // The health monitoring happens entirely in the background task
+            await foreach (var item in reader.ReadAllAsync(cancellationToken))
+            {
+                yield return item; // ← Safe yielding with comprehensive health monitoring in background
+            }
 
-        // Ensure monitoring task completed and handle any errors
-        await monitoringTask;
+            // Ensure monitoring task completed and handle any errors
+            await monitoringTask;
+        }
+        finally
+        {
+            // No-op when the stream completed; stops the producer when the consumer left early
+            producerCts.Cancel();
+        }
     }
     
     /// <summary>
@@ -156,7 +178,7 @@ public class HealthCheckBehavior<TRequest, TResponse>(
         
         // Check for critical issues that require immediate attention
         var recentWarnings = metrics.HealthWarnings
-            .Where(w => w.Timestamp > DateTime.UtcNow.AddSeconds(-options.HealthCheckIntervalSeconds * 2))
+            .Where(w => w.Timestamp > UtcNow.AddSeconds(-options.HealthCheckIntervalSeconds * 2))
             .ToList();
         
         // Report critical warnings
@@ -181,7 +203,9 @@ public class HealthCheckBehavior<TRequest, TResponse>(
     /// </summary>
     private async Task HandleMemoryPressureAsync(StreamHealthMetrics metrics)
     {
-        var memoryGrowth = metrics.CurrentMemoryUsage - metrics.StartMemoryUsage;
+        // CurrentMemoryUsage is read live, so keep the pre-collection value to measure what the GC reclaimed
+        var memoryBeforeCollection = metrics.CurrentMemoryUsage;
+        var memoryGrowth = memoryBeforeCollection - metrics.StartMemoryUsage;
         
         if (memoryGrowth > options.MemoryGrowthThresholdBytes)
         {
@@ -189,16 +213,16 @@ public class HealthCheckBehavior<TRequest, TResponse>(
                 metrics.CorrelationId, memoryGrowth / 1_000_000);
             
             // Force garbage collection to reclaim memory
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
-            GC.Collect();
+            _gc.Collect();
+            _gc.WaitForPendingFinalizers();
+            _gc.Collect();
             
             // Give the system a moment to complete GC
-            await Task.Delay(100);
+            await Task.Delay(TimeSpan.FromMilliseconds(100), _timeProvider);
             
             // Log the results
-            var newMemoryUsage = GC.GetTotalMemory(false);
-            var memoryReclaimed = metrics.CurrentMemoryUsage - newMemoryUsage;
+            var newMemoryUsage = _gc.GetTotalMemory(false);
+            var memoryReclaimed = memoryBeforeCollection - newMemoryUsage;
             
             logger.LogInformation("Garbage collection completed for stream {CorrelationId}. Memory reclaimed: {MemoryReclaimedMB}MB",
                 metrics.CorrelationId, memoryReclaimed / 1_000_000);
@@ -215,7 +239,7 @@ public class HealthCheckBehavior<TRequest, TResponse>(
         metrics.AssessHealthStatus();
         
         // Calculate final statistics
-        var totalDuration = DateTime.UtcNow - metrics.StreamStartTime;
+        var totalDuration = UtcNow - metrics.StreamStartTime;
         var averageThroughput = metrics.TotalItems / totalDuration.TotalSeconds;
         
         // Create comprehensive final report
@@ -271,11 +295,11 @@ public class HealthCheckBehavior<TRequest, TResponse>(
     {
         var memoryInfo = new
         {
-            TotalMemoryMB = GC.GetTotalMemory(false) / 1_000_000,
-            Gen0Collections = GC.CollectionCount(0),
-            Gen1Collections = GC.CollectionCount(1),
-            Gen2Collections = GC.CollectionCount(2),
-            TotalAvailableMemoryMB = GC.GetTotalMemory(false) / 1_000_000,
+            TotalMemoryMB = _gc.GetTotalMemory(false) / 1_000_000,
+            Gen0Collections = _gc.CollectionCount(0),
+            Gen1Collections = _gc.CollectionCount(1),
+            Gen2Collections = _gc.CollectionCount(2),
+            TotalAvailableMemoryMB = _gc.GetTotalMemory(false) / 1_000_000,
             WorkingSetMB = Environment.WorkingSet / 1_000_000
         };
         

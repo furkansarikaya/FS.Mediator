@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using FS.Mediator.Features.HealthChecking.Models.Enums;
+using FS.Mediator.Features.HealthChecking.Models.Options;
+using FS.Mediator.Features.ResourceManagement.Core;
 
 namespace FS.Mediator.Features.HealthChecking.Models;
 
@@ -16,12 +18,45 @@ namespace FS.Mediator.Features.HealthChecking.Models;
 /// </summary>
 public class StreamHealthMetrics
 {
+    private readonly TimeProvider _timeProvider;
+    private readonly IGarbageCollector _garbageCollector;
+    private readonly HealthCheckBehaviorOptions _thresholds;
+
+    /// <summary>
+    /// Creates metrics that read the system clock and the runtime garbage collector and use the
+    /// default <see cref="HealthCheckBehaviorOptions"/> thresholds.
+    /// </summary>
+    public StreamHealthMetrics() : this(null, null)
+    {
+    }
+
+    /// <summary>
+    /// Creates metrics that read time and memory through the given abstractions.
+    /// </summary>
+    /// <param name="timeProvider">Clock used for timestamps and durations; <see cref="TimeProvider.System"/> when null.</param>
+    /// <param name="garbageCollector">Source of memory and collection counts; <see cref="SystemGarbageCollector.Instance"/> when null.</param>
+    /// <param name="thresholds">
+    /// Thresholds used by <see cref="AssessHealthStatus"/> (stall time, memory growth, minimum throughput and maximum error rate);
+    /// the <see cref="HealthCheckBehaviorOptions"/> defaults when null.
+    /// </param>
+    public StreamHealthMetrics(TimeProvider? timeProvider, IGarbageCollector? garbageCollector, HealthCheckBehaviorOptions? thresholds = null)
+    {
+        _timeProvider = timeProvider ?? TimeProvider.System;
+        _garbageCollector = garbageCollector ?? SystemGarbageCollector.Instance;
+        _thresholds = thresholds ?? new HealthCheckBehaviorOptions();
+        StreamStartTime = UtcNow;
+        LastItemTime = StreamStartTime;
+        StartMemoryUsage = _garbageCollector.GetTotalMemory(false);
+    }
+
+    private DateTime UtcNow => _timeProvider.GetUtcNow().UtcDateTime;
+
     // === Timing and Performance Metrics ===
     
     /// <summary>
     /// When the stream started processing. This is our baseline for all time-based calculations.
     /// </summary>
-    public DateTime StreamStartTime { get; } = DateTime.UtcNow;
+    public DateTime StreamStartTime { get; }
     
     /// <summary>
     /// When the first item was produced by the stream. The difference between StreamStartTime
@@ -34,7 +69,7 @@ public class StreamHealthMetrics
     /// When the most recent item was produced. This helps us detect "stalls" - situations
     /// where the stream was producing data but then stopped for an unusually long time.
     /// </summary>
-    public DateTime LastItemTime { get; set; } = DateTime.UtcNow;
+    public DateTime LastItemTime { get; set; }
     
     /// <summary>
     /// Total number of items successfully processed by the stream.
@@ -60,13 +95,13 @@ public class StreamHealthMetrics
     /// Memory usage when the stream started (in bytes).
     /// This baseline helps us detect memory leaks in long-running streams.
     /// </summary>
-    public long StartMemoryUsage { get; } = GC.GetTotalMemory(false);
+    public long StartMemoryUsage { get; }
     
     /// <summary>
     /// Current memory usage (in bytes).
     /// Significant growth from StartMemoryUsage might indicate a memory leak.
     /// </summary>
-    public long CurrentMemoryUsage => GC.GetTotalMemory(false);
+    public long CurrentMemoryUsage => _garbageCollector.GetTotalMemory(false);
     
     /// <summary>
     /// Maximum memory usage observed during stream processing.
@@ -104,7 +139,7 @@ public class StreamHealthMetrics
     /// Time since the last item was produced. This helps detect stalled streams.
     /// A high value might indicate the stream has stopped producing data.
     /// </summary>
-    public TimeSpan TimeSinceLastItem => DateTime.UtcNow - LastItemTime;
+    public TimeSpan TimeSinceLastItem => UtcNow - LastItemTime;
     
     // === Diagnostic Properties ===
     
@@ -132,7 +167,7 @@ public class StreamHealthMetrics
     /// </summary>
     public void RecordItemProcessed()
     {
-        var now = DateTime.UtcNow;
+        var now = UtcNow;
         
         // Update basic counters
         TotalItems++;
@@ -156,7 +191,7 @@ public class StreamHealthMetrics
         }
         
         // Check for garbage collection activity
-        var currentGcCount = GC.CollectionCount(0) + GC.CollectionCount(1) + GC.CollectionCount(2);
+        var currentGcCount = _garbageCollector.CollectionCount(0) + _garbageCollector.CollectionCount(1) + _garbageCollector.CollectionCount(2);
         GarbageCollectionCount = currentGcCount;
     }
     
@@ -171,7 +206,7 @@ public class StreamHealthMetrics
         // Add health warning for the error
         var warning = new HealthWarning
         {
-            Timestamp = DateTime.UtcNow,
+            Timestamp = UtcNow,
             Type = HealthWarningType.ErrorOccurred,
             Message = $"Error during stream processing: {exception.GetType().Name}",
             Details = exception.Message
@@ -193,36 +228,38 @@ public class StreamHealthMetrics
         var warnings = new List<HealthWarning>();
         
         // Check for stalled stream (no items for a while)
-        if (TotalItems > 0 && TimeSinceLastItem.TotalSeconds > 30)
+        if (TotalItems > 0 && TimeSinceLastItem.TotalSeconds > _thresholds.StallDetectionThresholdSeconds)
         {
             warnings.Add(new HealthWarning
             {
                 Type = HealthWarningType.StreamStalled,
                 Message = $"No items processed for {TimeSinceLastItem.TotalSeconds:F1} seconds",
-                Timestamp = DateTime.UtcNow
+                Timestamp = UtcNow
             });
         }
         
         // Check for memory growth (potential memory leak)
         var memoryGrowth = CurrentMemoryUsage - StartMemoryUsage;
-        if (memoryGrowth > 100_000_000) // 100MB growth
+        if (memoryGrowth > _thresholds.MemoryGrowthThresholdBytes)
         {
             warnings.Add(new HealthWarning
             {
                 Type = HealthWarningType.HighMemoryUsage,
                 Message = $"Memory usage increased by {memoryGrowth / 1_000_000}MB since stream start",
-                Timestamp = DateTime.UtcNow
+                Timestamp = UtcNow
             });
         }
         
-        // Check for low throughput
-        if (TotalItems > 100 && CurrentThroughput < 1.0) // Less than 1 item per second after 100 items
+        // Check for low throughput once it can be measured (CurrentThroughput is 0 during the first second,
+        // which must not be mistaken for a slow stream)
+        var throughput = CurrentThroughput;
+        if (TotalItems > 100 && throughput > 0 && throughput < _thresholds.MinimumThroughputItemsPerSecond)
         {
             warnings.Add(new HealthWarning
             {
                 Type = HealthWarningType.LowThroughput,
-                Message = $"Low throughput detected: {CurrentThroughput:F2} items/second",
-                Timestamp = DateTime.UtcNow
+                Message = $"Low throughput detected: {throughput:F2} items/second",
+                Timestamp = UtcNow
             });
         }
         
@@ -230,13 +267,13 @@ public class StreamHealthMetrics
         if (TotalItems > 0)
         {
             var errorRate = (double)ErrorCount / TotalItems;
-            if (errorRate > 0.1) // More than 10% error rate
+            if (errorRate > _thresholds.MaximumErrorRate)
             {
                 warnings.Add(new HealthWarning
                 {
                     Type = HealthWarningType.HighErrorRate,
                     Message = $"High error rate detected: {errorRate:P1}",
-                    Timestamp = DateTime.UtcNow
+                    Timestamp = UtcNow
                 });
             }
         }
@@ -266,7 +303,7 @@ public class StreamHealthMetrics
         if (TotalItems == 0 || !FirstItemTime.HasValue)
             return 0.0;
         
-        var elapsed = DateTime.UtcNow - FirstItemTime.Value;
+        var elapsed = UtcNow - FirstItemTime.Value;
         if (elapsed.TotalSeconds < 1)
             return 0.0;
         
