@@ -82,7 +82,7 @@ public class ResourceManagementRegistrationTests
     {
         var host = TestHost.Build(s => s.AddStreamingResourceManagementBehavior(preset));
 
-        AssertOptions(host.Services.GetRequiredService<ResourceManagementOptions>(), maxMemory, growthRate, autoGc, fullGc, interval, strategy, tracking, detailed);
+        AssertOptions(host.Services.GetRequiredService<StreamingResourceManagementOptions>(), maxMemory, growthRate, autoGc, fullGc, interval, strategy, tracking, detailed);
         Assert.Equal([1, 2, 3], await host.Mediator.CreateStream(new ResourceNumbers(), Ct).ToListAsync(Ct));
     }
 

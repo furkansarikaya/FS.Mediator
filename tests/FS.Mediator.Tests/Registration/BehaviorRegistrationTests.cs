@@ -222,10 +222,10 @@ public class BehaviorRegistrationTests
     [Fact]
     public void AddStreamingResourceManagementBehavior_defaults_and_configure()
     {
-        Assert.Equal(30, SingleOptions<ResourceManagementOptions>(new ServiceCollection().AddStreamingResourceManagementBehavior()).MonitoringIntervalSeconds);
+        Assert.Equal(30, SingleOptions<StreamingResourceManagementOptions>(new ServiceCollection().AddStreamingResourceManagementBehavior()).MonitoringIntervalSeconds);
 
         var services = new ServiceCollection().AddStreamingResourceManagementBehavior(o => o.MonitoringIntervalSeconds = 4);
-        Assert.Equal(4, SingleOptions<ResourceManagementOptions>(services).MonitoringIntervalSeconds);
+        Assert.Equal(4, SingleOptions<StreamingResourceManagementOptions>(services).MonitoringIntervalSeconds);
         StreamBehavior(services, typeof(StreamingResourceManagementBehavior<,>));
     }
 
@@ -242,20 +242,20 @@ public class BehaviorRegistrationTests
     [Fact]
     public void AddStreamingExceptionHandlingBehavior_defaults_and_configure()
     {
-        Assert.True(SingleOptions<ExceptionHandlingOptions>(new ServiceCollection().AddStreamingExceptionHandlingBehavior()).LogHandledExceptions);
+        Assert.True(SingleOptions<StreamingExceptionHandlingOptions>(new ServiceCollection().AddStreamingExceptionHandlingBehavior()).LogHandledExceptions);
 
         var services = new ServiceCollection().AddStreamingExceptionHandlingBehavior(o => o.LogHandledExceptions = false);
-        Assert.False(SingleOptions<ExceptionHandlingOptions>(services).LogHandledExceptions);
+        Assert.False(SingleOptions<StreamingExceptionHandlingOptions>(services).LogHandledExceptions);
         StreamBehavior(services, typeof(StreamingExceptionHandlingBehavior<,>));
     }
 
     [Fact]
     public void AddStreamingTimeoutBehavior_defaults_and_configure()
     {
-        Assert.Equal(TimeSpan.FromSeconds(30), SingleOptions<TimeoutOptions>(new ServiceCollection().AddStreamingTimeoutBehavior()).DefaultTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(30), SingleOptions<StreamingTimeoutOptions>(new ServiceCollection().AddStreamingTimeoutBehavior()).DefaultTimeout);
 
         var services = new ServiceCollection().AddStreamingTimeoutBehavior(o => o.DefaultTimeout = TimeSpan.FromSeconds(8));
-        Assert.Equal(TimeSpan.FromSeconds(8), SingleOptions<TimeoutOptions>(services).DefaultTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(8), SingleOptions<StreamingTimeoutOptions>(services).DefaultTimeout);
         StreamBehavior(services, typeof(StreamingTimeoutBehavior<,>));
     }
 

@@ -41,12 +41,12 @@ namespace FS.Mediator.Features.Timeout.Behaviors.Streaming;
 /// <typeparam name="TResponse">The type of each item in the stream.</typeparam>
 public class StreamingTimeoutBehavior<TRequest, TResponse>(
     ILogger<StreamingTimeoutBehavior<TRequest, TResponse>> logger,
-    TimeoutOptions options,
+    StreamingTimeoutOptions options,
     TimeProvider? timeProvider = null) : IStreamPipelineBehavior<TRequest, TResponse>
     where TRequest : IStreamRequest<TResponse>
 {
     private readonly ILogger<StreamingTimeoutBehavior<TRequest, TResponse>> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-    private readonly TimeoutOptions _options = options ?? throw new ArgumentNullException(nameof(options));
+    private readonly StreamingTimeoutOptions _options = options ?? throw new ArgumentNullException(nameof(options));
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
     /// <inheritdoc />

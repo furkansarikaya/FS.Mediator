@@ -780,9 +780,9 @@ public static class ServiceCollectionExtensions
     /// <param name="configureOptions">Optional configuration action to customize streaming resource management.</param>
     /// <returns>The service collection for chaining.</returns>
     public static IServiceCollection AddStreamingResourceManagementBehavior(this IServiceCollection services,
-        Action<ResourceManagementOptions>? configureOptions = null)
+        Action<StreamingResourceManagementOptions>? configureOptions = null)
     {
-        var options = new ResourceManagementOptions();
+        var options = new StreamingResourceManagementOptions();
         configureOptions?.Invoke(options);
         
         services.AddSingleton(options);
@@ -1138,9 +1138,9 @@ public static class ServiceCollectionExtensions
     /// <param name="configureOptions">Optional configuration to control rethrow and logging behavior.</param>
     /// <returns>The service collection for chaining.</returns>
     public static IServiceCollection AddStreamingExceptionHandlingBehavior(this IServiceCollection services,
-        Action<ExceptionHandlingOptions>? configureOptions = null)
+        Action<StreamingExceptionHandlingOptions>? configureOptions = null)
     {
-        var options = new ExceptionHandlingOptions();
+        var options = new StreamingExceptionHandlingOptions();
         configureOptions?.Invoke(options);
 
         services.AddSingleton(options);
@@ -1246,9 +1246,9 @@ public static class ServiceCollectionExtensions
     /// <param name="configureOptions">Optional configuration to set the timeout duration. Default is 30 seconds.</param>
     /// <returns>The service collection for chaining.</returns>
     public static IServiceCollection AddStreamingTimeoutBehavior(this IServiceCollection services,
-        Action<TimeoutOptions>? configureOptions = null)
+        Action<StreamingTimeoutOptions>? configureOptions = null)
     {
-        var options = new TimeoutOptions();
+        var options = new StreamingTimeoutOptions();
         configureOptions?.Invoke(options);
 
         services.AddSingleton(options);

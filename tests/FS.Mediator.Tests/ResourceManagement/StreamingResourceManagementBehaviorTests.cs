@@ -33,9 +33,9 @@ public class StreamingResourceManagementBehaviorTests
         public List<int> Received { get; } = [];
         public StreamingResourceManagementBehavior<ResourceStreamRequest, int> Behavior { get; }
 
-        public Fixture(Action<ResourceManagementOptions>? configure = null)
+        public Fixture(Action<StreamingResourceManagementOptions>? configure = null)
         {
-            var options = new ResourceManagementOptions { CustomCleanupAction = Contexts.Add };
+            var options = new StreamingResourceManagementOptions { CustomCleanupAction = Contexts.Add };
             configure?.Invoke(options);
             Behavior = new StreamingResourceManagementBehavior<ResourceStreamRequest, int>(
                 Log.For<StreamingResourceManagementBehavior<ResourceStreamRequest, int>>(), options, Time, Gc);
@@ -407,7 +407,7 @@ public class StreamingResourceManagementBehaviorTests
     public async Task Defaults_to_the_system_clock_and_garbage_collector()
     {
         // Thresholds no real process can reach: the real providers are only read, never waited on
-        var options = new ResourceManagementOptions
+        var options = new StreamingResourceManagementOptions
         {
             MaxMemoryThresholdBytes = long.MaxValue,
             MemoryGrowthRateThresholdBytesPerSecond = long.MaxValue
@@ -425,7 +425,7 @@ public class StreamingResourceManagementBehaviorTests
         var logger = NullLogger<StreamingResourceManagementBehavior<ResourceStreamRequest, int>>.Instance;
 
         Assert.Throws<ArgumentNullException>("logger",
-            () => new StreamingResourceManagementBehavior<ResourceStreamRequest, int>(null!, new ResourceManagementOptions()));
+            () => new StreamingResourceManagementBehavior<ResourceStreamRequest, int>(null!, new StreamingResourceManagementOptions()));
         Assert.Throws<ArgumentNullException>("options",
             () => new StreamingResourceManagementBehavior<ResourceStreamRequest, int>(logger, null!));
     }

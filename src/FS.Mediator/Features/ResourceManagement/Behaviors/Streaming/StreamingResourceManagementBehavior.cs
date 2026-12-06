@@ -36,13 +36,13 @@ namespace FS.Mediator.Features.ResourceManagement.Behaviors.Streaming;
 /// <typeparam name="TResponse">The type of each item in the stream</typeparam>
 public class StreamingResourceManagementBehavior<TRequest, TResponse>(
     ILogger<StreamingResourceManagementBehavior<TRequest, TResponse>> logger,
-    ResourceManagementOptions options,
+    StreamingResourceManagementOptions options,
     TimeProvider? timeProvider = null,
     IGarbageCollector? garbageCollector = null) : IStreamPipelineBehavior<TRequest, TResponse>
     where TRequest : IStreamRequest<TResponse>
 {
     private readonly ILogger<StreamingResourceManagementBehavior<TRequest, TResponse>> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-    private readonly ResourceManagementOptions _options = options ?? throw new ArgumentNullException(nameof(options));
+    private readonly StreamingResourceManagementOptions _options = options ?? throw new ArgumentNullException(nameof(options));
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     private readonly IGarbageCollector _gc = garbageCollector ?? SystemGarbageCollector.Instance;
 

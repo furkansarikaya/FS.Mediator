@@ -204,7 +204,7 @@ public class PresetRegistrationTests
     {
         var services = new ServiceCollection().AddStreamingTimeoutBehavior(preset);
 
-        Assert.Equal(TimeSpan.FromSeconds(seconds), SingleOptions<TimeoutOptions>(services).DefaultTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(seconds), SingleOptions<StreamingTimeoutOptions>(services).DefaultTimeout);
         StreamBehavior(services, typeof(StreamingTimeoutBehavior<,>));
     }
 
@@ -289,7 +289,7 @@ public class PresetRegistrationTests
     {
         var services = new ServiceCollection().AddStreamingResourceManagementBehavior(preset);
 
-        AssertResourceOptions(expected, SingleOptions<ResourceManagementOptions>(services));
+        AssertResourceOptions(expected, SingleOptions<StreamingResourceManagementOptions>(services));
         StreamBehavior(services, typeof(StreamingResourceManagementBehavior<,>));
     }
 

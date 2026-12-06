@@ -116,7 +116,7 @@ public class StreamingTimeoutTests
     public async Task Behavior_defaults_to_the_system_clock()
     {
         var behavior = new StreamingTimeoutBehavior<TickingStream, int>(
-            NullLogger<StreamingTimeoutBehavior<TickingStream, int>>.Instance, new TimeoutOptions());
+            NullLogger<StreamingTimeoutBehavior<TickingStream, int>>.Instance, new StreamingTimeoutOptions());
 
         var items = await behavior
             .HandleAsync(new TickingStream(0, Second), ct => StreamTestExtensions.Source([1, 2], cancellationToken: ct), Ct)
@@ -130,7 +130,7 @@ public class StreamingTimeoutTests
     {
         var logger = NullLogger<StreamingTimeoutBehavior<TickingStream, int>>.Instance;
 
-        Assert.Throws<ArgumentNullException>("logger", () => new StreamingTimeoutBehavior<TickingStream, int>(null!, new TimeoutOptions()));
+        Assert.Throws<ArgumentNullException>("logger", () => new StreamingTimeoutBehavior<TickingStream, int>(null!, new StreamingTimeoutOptions()));
         Assert.Throws<ArgumentNullException>("options", () => new StreamingTimeoutBehavior<TickingStream, int>(logger, null!));
     }
 }

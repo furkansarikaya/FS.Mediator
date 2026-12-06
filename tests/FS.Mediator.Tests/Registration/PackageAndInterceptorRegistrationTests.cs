@@ -103,7 +103,7 @@ public class PackageRegistrationTests
     {
         var services = new ServiceCollection().AddStreamingPlatinumPackage();
 
-        var resource = SingleOptions<ResourceManagementOptions>(services);
+        var resource = SingleOptions<StreamingResourceManagementOptions>(services);
         Assert.Equal(ResourceCleanupStrategy.Balanced, resource.CleanupStrategy);
         Assert.True(resource.AutoTriggerGarbageCollection);
 
@@ -117,7 +117,7 @@ public class PackageRegistrationTests
     {
         var services = new ServiceCollection().AddStreamingPlatinumPackage(ResourceManagementPreset.MemoryConstrained, BackpressurePreset.RealTime);
 
-        var resource = SingleOptions<ResourceManagementOptions>(services);
+        var resource = SingleOptions<StreamingResourceManagementOptions>(services);
         Assert.Equal(ResourceCleanupStrategy.Aggressive, resource.CleanupStrategy);
         Assert.Equal(256_000_000, resource.MaxMemoryThresholdBytes);
 

@@ -42,12 +42,12 @@ namespace FS.Mediator.Features.ExceptionHandling.Behaviors.Streaming;
 public class StreamingExceptionHandlingBehavior<TRequest, TResponse>(
     IServiceProvider serviceProvider,
     ILogger<StreamingExceptionHandlingBehavior<TRequest, TResponse>> logger,
-    ExceptionHandlingOptions? options = null) : IStreamPipelineBehavior<TRequest, TResponse>
+    StreamingExceptionHandlingOptions? options = null) : IStreamPipelineBehavior<TRequest, TResponse>
     where TRequest : IStreamRequest<TResponse>
 {
     private readonly IServiceProvider _serviceProvider = serviceProvider ?? throw new ArgumentNullException(nameof(serviceProvider));
     private readonly ILogger<StreamingExceptionHandlingBehavior<TRequest, TResponse>> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-    private readonly ExceptionHandlingOptions _options = options ?? new ExceptionHandlingOptions();
+    private readonly StreamingExceptionHandlingOptions _options = options ?? new StreamingExceptionHandlingOptions();
 
     /// <inheritdoc />
     public async IAsyncEnumerable<TResponse> HandleAsync(
