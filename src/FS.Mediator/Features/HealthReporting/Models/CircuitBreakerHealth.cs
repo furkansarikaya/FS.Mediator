@@ -13,22 +13,34 @@ public enum CircuitBreakerKind
 }
 
 /// <summary>A point-in-time view of one circuit breaker circuit (one per request type and kind).</summary>
-/// <param name="RequestType">The request type the circuit protects.</param>
-/// <param name="Kind">Whether the circuit belongs to the request or the streaming circuit breaker.</param>
-/// <param name="State">
-/// The state the next call meets. An open circuit whose break duration has elapsed is reported
-/// <see cref="CircuitState.HalfOpen"/>, because the next call is admitted as a trial (the circuit itself only moves to
-/// half-open when that call arrives).
-/// </param>
-/// <param name="FailureCount">Failures recorded inside the sampling window.</param>
-/// <param name="TotalCount">Outcomes (successes and failures) recorded inside the sampling window.</param>
-/// <param name="LastStateChange">When the circuit last changed state (or was created), in UTC.</param>
-/// <param name="OpenUntil">For an open circuit, when its break ends and the next call is admitted as a trial; otherwise null.</param>
-public sealed record CircuitBreakerHealth(
-    Type RequestType,
-    CircuitBreakerKind Kind,
-    CircuitState State,
-    int FailureCount,
-    int TotalCount,
-    DateTimeOffset LastStateChange,
-    DateTimeOffset? OpenUntil);
+/// <remarks>
+/// Init-only properties rather than a positional record, so properties can be added in later versions without
+/// breaking callers.
+/// </remarks>
+public sealed record CircuitBreakerHealth
+{
+    /// <summary>The request type the circuit protects.</summary>
+    public required Type RequestType { get; init; }
+
+    /// <summary>Whether the circuit belongs to the request or the streaming circuit breaker.</summary>
+    public required CircuitBreakerKind Kind { get; init; }
+
+    /// <summary>
+    /// The state the next call meets. An open circuit whose break duration has elapsed is reported
+    /// <see cref="CircuitState.HalfOpen"/>, because the next call is admitted as a trial (the circuit itself only moves
+    /// to half-open when that call arrives).
+    /// </summary>
+    public required CircuitState State { get; init; }
+
+    /// <summary>Failures recorded inside the sampling window.</summary>
+    public int FailureCount { get; init; }
+
+    /// <summary>Outcomes (successes and failures) recorded inside the sampling window.</summary>
+    public int TotalCount { get; init; }
+
+    /// <summary>When the circuit last changed state (or was created), in UTC.</summary>
+    public DateTimeOffset LastStateChange { get; init; }
+
+    /// <summary>For an open circuit, when its break ends and the next call is admitted as a trial; otherwise null.</summary>
+    public DateTimeOffset? OpenUntil { get; init; }
+}

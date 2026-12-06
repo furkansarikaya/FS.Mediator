@@ -111,9 +111,7 @@ public static class StreamParallelExtensions
 
                 if (sourceDone && window.Count == 0) yield break;
 
-                waitSet.Clear();
-                waitSet.AddRange(window);
-                if (pendingMove != null) waitSet.Add(pendingMove);
+                FillPendingWaitSet(waitSet, window, pendingMove);
                 await Task.WhenAny(waitSet).ConfigureAwait(false);
             }
         }
@@ -140,6 +138,23 @@ public static class StreamParallelExtensions
         TSource item, CancellationToken cancellationToken)
     {
         return Task.Run(() => selector(item, cancellationToken).AsTask(), CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Collects the tasks worth waiting for: calls still running and the pending source read. Completed calls are left
+    /// out: in source order a finished call behind a slow head cannot be emitted yet, and waiting on it would return
+    /// immediately and spin the loop (100% of a core) until the head finishes. Here the head is always still running
+    /// (otherwise it would have been emitted), so the set is never empty.
+    /// </summary>
+    internal static void FillPendingWaitSet<TResult>(List<Task> waitSet, List<Task<TResult>> window, Task<bool>? pendingMove)
+    {
+        waitSet.Clear();
+        foreach (var call in window)
+        {
+            if (!call.IsCompleted) waitSet.Add(call);
+        }
+
+        if (pendingMove != null) waitSet.Add(pendingMove);
     }
 
     /// <summary>Index of the next result to emit, or -1 if none is ready.</summary>

@@ -49,20 +49,12 @@ internal readonly record struct CircuitBreakerSnapshot(
     CircuitState State, int FailureCount, int TotalCount, DateTimeOffset LastStateChange, DateTimeOffset? OpenUntil)
 {
     /// <summary>
-    /// Counts the outcomes inside the sampling window without removing expired ones, and reports an open circuit whose
-    /// break has elapsed as half-open: that is how the circuit treats the next call.
+    /// Takes the window counts kept by the circuit (expired outcomes already dropped by the caller) and reports an open
+    /// circuit whose break has elapsed as half-open: that is how the circuit treats the next call.
     /// </summary>
-    public static CircuitBreakerSnapshot Create(CircuitState state, IEnumerable<(bool Success, DateTime Timestamp)> history,
-        DateTime now, TimeSpan samplingDuration, TimeSpan durationOfBreak, DateTime lastStateChange)
+    public static CircuitBreakerSnapshot Create(CircuitState state, int failures, int total,
+        DateTime now, TimeSpan durationOfBreak, DateTime lastStateChange)
     {
-        var cutoff = now - samplingDuration;
-        int total = 0, failures = 0;
-        foreach (var (success, timestamp) in history)
-        {
-            if (timestamp < cutoff) continue;
-            total++;
-            if (!success) failures++;
-        }
 
         DateTimeOffset? openUntil = null;
         if (state == CircuitState.Open)
@@ -77,5 +69,9 @@ internal readonly record struct CircuitBreakerSnapshot(
     }
 
     public CircuitBreakerHealth ToHealth(Type requestType, CircuitBreakerKind kind)
-        => new(requestType, kind, State, FailureCount, TotalCount, LastStateChange, OpenUntil);
+        => new()
+        {
+            RequestType = requestType, Kind = kind, State = State, FailureCount = FailureCount, TotalCount = TotalCount,
+            LastStateChange = LastStateChange, OpenUntil = OpenUntil
+        };
 }

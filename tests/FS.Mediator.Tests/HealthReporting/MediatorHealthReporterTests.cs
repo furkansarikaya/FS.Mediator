@@ -103,8 +103,11 @@ public class MediatorHealthReporterTests
 
         Assert.Equal("ok", await host.Mediator.SendAsync(new HealthProbe<LifecycleTag>(Fail: false), Ct));
         var closed = Assert.Single(reporter.GetReport().Circuits);
-        Assert.Equal(new CircuitBreakerHealth(typeof(HealthProbe<LifecycleTag>), CircuitBreakerKind.Request, CircuitState.Closed,
-            FailureCount: 0, TotalCount: 1, LastStateChange: created, OpenUntil: null), closed);
+        Assert.Equal(new CircuitBreakerHealth
+        {
+            RequestType = typeof(HealthProbe<LifecycleTag>), Kind = CircuitBreakerKind.Request, State = CircuitState.Closed,
+            FailureCount = 0, TotalCount = 1, LastStateChange = created, OpenUntil = null
+        }, closed);
         Assert.Equal(MediatorHealthStatus.Healthy, reporter.GetReport().Status);
 
         // 1 of 2 failed = 50%: the circuit opens.
@@ -113,8 +116,11 @@ public class MediatorHealthReporterTests
         var openedAt = host.Time.GetUtcNow();
         var report = reporter.GetReport();
         Assert.Equal(MediatorHealthStatus.Unhealthy, report.Status);
-        Assert.Equal(new CircuitBreakerHealth(typeof(HealthProbe<LifecycleTag>), CircuitBreakerKind.Request, CircuitState.Open,
-            FailureCount: 1, TotalCount: 2, LastStateChange: openedAt, OpenUntil: openedAt + Break), Assert.Single(report.Circuits));
+        Assert.Equal(new CircuitBreakerHealth
+        {
+            RequestType = typeof(HealthProbe<LifecycleTag>), Kind = CircuitBreakerKind.Request, State = CircuitState.Open,
+            FailureCount = 1, TotalCount = 2, LastStateChange = openedAt, OpenUntil = openedAt + Break
+        }, Assert.Single(report.Circuits));
 
         // Still open one tick before the break ends.
         host.Time.Advance(Break - TimeSpan.FromTicks(1));
@@ -132,8 +138,11 @@ public class MediatorHealthReporterTests
         Assert.Equal("ok", await host.Mediator.SendAsync(new HealthProbe<LifecycleTag>(Fail: false), Ct));
         report = reporter.GetReport();
         Assert.Equal(MediatorHealthStatus.Healthy, report.Status);
-        Assert.Equal(new CircuitBreakerHealth(typeof(HealthProbe<LifecycleTag>), CircuitBreakerKind.Request, CircuitState.Closed,
-            FailureCount: 0, TotalCount: 0, LastStateChange: host.Time.GetUtcNow(), OpenUntil: null), Assert.Single(report.Circuits));
+        Assert.Equal(new CircuitBreakerHealth
+        {
+            RequestType = typeof(HealthProbe<LifecycleTag>), Kind = CircuitBreakerKind.Request, State = CircuitState.Closed,
+            FailureCount = 0, TotalCount = 0, LastStateChange = host.Time.GetUtcNow(), OpenUntil = null
+        }, Assert.Single(report.Circuits));
     }
 
     [Fact]

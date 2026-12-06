@@ -198,7 +198,7 @@ public class StreamingCircuitBreakerState(StreamingCircuitBreakerOptions options
     }
 
     /// <summary>
-    /// Read-only view of the circuit for health reporting: nothing is changed, so an open circuit whose break has
+    /// View of the circuit for health reporting: only expired outcomes are dropped, the state is not changed, so an open circuit whose break has
     /// elapsed is reported <see cref="CircuitState.HalfOpen"/> (the next stream is admitted as a trial) while it is
     /// still stored as open.
     /// </summary>
@@ -206,7 +206,9 @@ public class StreamingCircuitBreakerState(StreamingCircuitBreakerOptions options
     {
         lock (_stateLock)
         {
-            return CircuitBreakerSnapshot.Create(_currentState, _streamHistory, UtcNow, options.SamplingDuration,
+            // Dropping expired outcomes is what every recorded call does anyway; it keeps the read O(expired), not O(window).
+            CleanupOldStreams();
+            return CircuitBreakerSnapshot.Create(_currentState, _failureCount, _streamHistory.Count, UtcNow,
                 options.DurationOfBreak, _lastStateChangeTime);
         }
     }

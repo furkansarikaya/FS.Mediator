@@ -82,6 +82,26 @@ public class SelectParallelTests
         Assert.True(source.Finished);
     }
 
+    [Fact]
+    public void Waits_only_on_running_calls_so_a_slow_head_does_not_spin_the_loop()
+    {
+        // Regression: the wait set held every call in the window, including finished calls queued behind a slow head
+        // (source order). Task.WhenAny then returned at once and the loop spun a core at 100% until the head finished.
+        var head = new TaskCompletionSource<int>();
+        var finishedBehindHead = Task.FromResult(1);
+        var running = new TaskCompletionSource<int>().Task;
+        var pendingRead = new TaskCompletionSource<bool>().Task;
+        var waitSet = new List<Task> { Task.CompletedTask }; // stale content is replaced
+
+        StreamParallelExtensions.FillPendingWaitSet(waitSet, [head.Task, finishedBehindHead, running], pendingRead);
+
+        Assert.Equal<Task>([head.Task, running, pendingRead], waitSet);
+        Assert.False(Task.WhenAny(waitSet).IsCompleted); // the loop really waits
+
+        StreamParallelExtensions.FillPendingWaitSet(waitSet, [head.Task], pendingMove: null);
+        Assert.Equal<Task>([head.Task], waitSet);
+    }
+
     [ThreadStatic] private static bool _insideMoveNext;
 
     [Fact]

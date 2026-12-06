@@ -130,6 +130,10 @@
          Microsoft.Extensions.DependencyInjection.Abstractions and Microsoft.Extensions.Logging.Abstractions
          ship in the Microsoft.NETCore.App shared framework starting with .NET 11, so no PackageReference is needed. -->
 
+    <ItemGroup>
+        <InternalsVisibleTo Include="FS.Mediator.Tests" />
+    </ItemGroup>
+
     <!-- Include README in package -->
     <ItemGroup>
         <None Include="..\..\README.md" Pack="true" PackagePath="\" />

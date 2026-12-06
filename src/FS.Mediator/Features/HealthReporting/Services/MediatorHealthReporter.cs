@@ -31,6 +31,6 @@ internal sealed class MediatorHealthReporter(MediatorHealthOptions options) : IM
                 status = circuitStatus;
         }
 
-        return new MediatorHealthReport(status, circuits);
+        return new MediatorHealthReport { Status = status, Circuits = circuits };
     }
 }

@@ -14,6 +14,12 @@ public enum MediatorHealthStatus
 }
 
 /// <summary>A snapshot of the mediator's circuit breakers and the overall status derived from them.</summary>
-/// <param name="Status">The worst status any reported circuit maps to; <see cref="MediatorHealthStatus.Healthy"/> when there is none.</param>
-/// <param name="Circuits">The reported circuits, request circuits first, each group ordered by request type name.</param>
-public sealed record MediatorHealthReport(MediatorHealthStatus Status, IReadOnlyList<CircuitBreakerHealth> Circuits);
+/// <remarks>Init-only properties rather than a positional record, so properties can be added later without breaking callers.</remarks>
+public sealed record MediatorHealthReport
+{
+    /// <summary>The worst status any reported circuit maps to; <see cref="MediatorHealthStatus.Healthy"/> when there is none.</summary>
+    public required MediatorHealthStatus Status { get; init; }
+
+    /// <summary>The reported circuits, request circuits first, each group ordered by request type name.</summary>
+    public required IReadOnlyList<CircuitBreakerHealth> Circuits { get; init; }
+}

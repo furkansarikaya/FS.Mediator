@@ -206,7 +206,7 @@ public class CircuitBreakerState
     }
 
     /// <summary>
-    /// Read-only view of the circuit for health reporting: nothing is changed, so an open circuit whose break has
+    /// View of the circuit for health reporting: only expired outcomes are dropped, the state is not changed, so an open circuit whose break has
     /// elapsed is reported <see cref="CircuitState.HalfOpen"/> (the next request is admitted as a trial) while it is
     /// still stored as open.
     /// </summary>
@@ -214,7 +214,9 @@ public class CircuitBreakerState
     {
         lock (_stateLock)
         {
-            return CircuitBreakerSnapshot.Create(_currentState, _requestHistory, UtcNow, _options.SamplingDuration,
+            // Dropping expired outcomes is what every recorded call does anyway; it keeps the read O(expired), not O(window).
+            CleanupOldRequests();
+            return CircuitBreakerSnapshot.Create(_currentState, _failureCount, _requestHistory.Count, UtcNow,
                 _options.DurationOfBreak, _lastStateChangeTime);
         }
     }
