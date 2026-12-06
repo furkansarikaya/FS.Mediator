@@ -112,5 +112,5 @@ Infrastructure (`Infrastructure/`):
 - Commit messages: gitmoji + conventional type (`⬆️ chore: …`, `🐛 fix: …`, `✅ test: …`), body as bullets.
 - Public API members need XML docs (`GenerateDocumentationFile` is on; CS1591 warnings exist in older streaming
   types — don't add new ones).
-- Update `PackageReleaseNotes` in the csproj and `docs/` when behavior or public API changes;
+- Record behavior or public API changes in `CHANGELOG.md` and `docs/` (the csproj `PackageReleaseNotes` is a short summary linking to the changelog);
   `docs/migration/upgrading.md` holds the version/framework table.

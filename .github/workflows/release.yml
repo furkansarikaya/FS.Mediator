@@ -1,0 +1,48 @@
+name: release
+
+# Publishes the package to nuget.org when a GitHub release is published for a tag like v11.0.0.
+# Requires the repository secret NUGET_API_KEY (nuget.org API key scoped to push FS.Mediator).
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: nuget
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Check that the tag matches the package version
+        run: |
+          version=$(dotnet msbuild src/FS.Mediator/FS.Mediator.csproj -getProperty:Version)
+          tag="${GITHUB_REF_NAME#v}"
+          if [ "$version" != "$tag" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match the package version $version"
+            exit 1
+          fi
+
+      - name: Build
+        run: dotnet build --configuration Release
+
+      - name: Test
+        run: dotnet test --configuration Release --no-build
+
+      - name: Pack
+        run: dotnet pack src/FS.Mediator/FS.Mediator.csproj --configuration Release --no-build --output artifacts
+
+      - name: Push to nuget.org
+        run: >-
+          dotnet nuget push "artifacts/*.nupkg" --source https://api.nuget.org/v3/index.json
+          --api-key "${{ secrets.NUGET_API_KEY }}" --skip-duplicate

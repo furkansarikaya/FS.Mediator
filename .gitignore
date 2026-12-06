@@ -399,3 +399,22 @@ RELEASE-NOTES-DRAFT.md
 CHANGELOG-DRAFT.md
 # Claude Code local state (settings, agent worktrees)
 .claude/
+
+# Coverage output (tests/coverage_report.py reads it; CI uploads it as an artifact)
+*.cobertura.xml
+coverage*.xml
+coverage-report/
+
+# Python cache from tests/coverage_report.py
+__pycache__/
+*.pyc
+
+# Editor swap files and merge leftovers
+*.swp
+*~
+*.orig
+*.rej
+
+# Local secrets
+.env
+.env.*
