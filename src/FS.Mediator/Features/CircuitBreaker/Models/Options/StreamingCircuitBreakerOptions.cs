@@ -1,3 +1,4 @@
+using FS.Mediator.Internal;
 namespace FS.Mediator.Features.CircuitBreaker.Models.Options;
 
 /// <summary>
@@ -82,4 +83,30 @@ public class StreamingCircuitBreakerOptions
     /// business logic exceptions or validation errors that don't indicate system health issues.
     /// </summary>
     public Func<Exception, bool> ShouldCountAsFailure { get; set; } = _ => true;
+
+    /// <summary>
+    /// Throws for values the circuit cannot work with: a <see cref="FailureThresholdPercentage"/> outside (0, 100] or
+    /// NaN (0 trips on successes, above 100 or NaN never trips), a negative <see cref="MinimumThroughput"/>, a zero or
+    /// negative <see cref="SamplingDuration"/> (results expire at once, so the circuit never trips), a negative
+    /// <see cref="DurationOfBreak"/>, a <see cref="TrialRequestCount"/> below 1, a negative
+    /// <see cref="PartialSuccessThreshold"/>, or a null <see cref="ShouldCountAsFailure"/>.
+    /// </summary>
+    internal void Validate()
+    {
+        if (!(FailureThresholdPercentage > 0 && FailureThresholdPercentage <= 100))
+            throw new ArgumentOutOfRangeException(nameof(FailureThresholdPercentage), FailureThresholdPercentage,
+                "Streaming circuit breaker FailureThresholdPercentage must be greater than 0 and at most 100.");
+        OptionGuard.AtLeast(MinimumThroughput, 0, nameof(MinimumThroughput),
+            "Streaming circuit breaker MinimumThroughput must be zero or greater.");
+        OptionGuard.Positive(SamplingDuration, nameof(SamplingDuration),
+            "Streaming circuit breaker SamplingDuration must be greater than zero.");
+        OptionGuard.NotNegative(DurationOfBreak, nameof(DurationOfBreak),
+            "Streaming circuit breaker DurationOfBreak must be zero or greater.");
+        OptionGuard.AtLeast(TrialRequestCount, 1, nameof(TrialRequestCount),
+            "Streaming circuit breaker TrialRequestCount must be at least 1.");
+        OptionGuard.AtLeast(PartialSuccessThreshold, 0, nameof(PartialSuccessThreshold),
+            "Streaming circuit breaker PartialSuccessThreshold must be zero (disabled) or greater.");
+        OptionGuard.NotNull(ShouldCountAsFailure, nameof(ShouldCountAsFailure),
+            "Streaming circuit breaker ShouldCountAsFailure must not be null.");
+    }
 }

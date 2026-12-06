@@ -1,10 +1,10 @@
 using System.Runtime.CompilerServices;
-using System.Threading.Channels;
 using FS.Mediator.Features.ExceptionHandling.Core;
 using FS.Mediator.Features.ExceptionHandling.Models;
 using FS.Mediator.Features.ExceptionHandling.Models.Options;
 using FS.Mediator.Features.StreamHandling.Core;
 using Microsoft.Extensions.Logging;
+using FS.Mediator.Internal;
 
 namespace FS.Mediator.Features.ExceptionHandling.Behaviors.Streaming;
 
@@ -29,6 +29,7 @@ namespace FS.Mediator.Features.ExceptionHandling.Behaviors.Streaming;
 ///   partially completed), so handlers are invoked primarily for side effects (logging, alerting)
 /// - The exception is evaluated after the channel has been fully drained
 /// - Items yielded before the exception are not rolled back
+/// - The channel holds a single item, so the upstream is read at the consumer's pace rather than buffered ahead
 ///
 /// This behavior is essential for:
 /// - Logging and monitoring streaming failures with full context
@@ -41,12 +42,12 @@ namespace FS.Mediator.Features.ExceptionHandling.Behaviors.Streaming;
 public class StreamingExceptionHandlingBehavior<TRequest, TResponse>(
     IServiceProvider serviceProvider,
     ILogger<StreamingExceptionHandlingBehavior<TRequest, TResponse>> logger,
-    ExceptionHandlingOptions? options = null) : IStreamPipelineBehavior<TRequest, TResponse>
+    StreamingExceptionHandlingOptions? options = null) : IStreamPipelineBehavior<TRequest, TResponse>
     where TRequest : IStreamRequest<TResponse>
 {
     private readonly IServiceProvider _serviceProvider = serviceProvider ?? throw new ArgumentNullException(nameof(serviceProvider));
     private readonly ILogger<StreamingExceptionHandlingBehavior<TRequest, TResponse>> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-    private readonly ExceptionHandlingOptions _options = options ?? new ExceptionHandlingOptions();
+    private readonly StreamingExceptionHandlingOptions _options = options ?? new StreamingExceptionHandlingOptions();
 
     /// <inheritdoc />
     public async IAsyncEnumerable<TResponse> HandleAsync(
@@ -55,20 +56,28 @@ public class StreamingExceptionHandlingBehavior<TRequest, TResponse>(
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         var requestName = typeof(TRequest).Name;
-        var channel = Channel.CreateUnbounded<TResponse>();
+        var channel = HandoffChannel.Create<TResponse>();
         var reader = channel.Reader;
         var writer = channel.Writer;
         Exception? caughtException = null;
+
+        // The producer gets its own token so it can be stopped when the consumer abandons the stream
+        using var producerCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var producerToken = producerCts.Token;
 
         // Background task processes the stream with full error handling capability
         var processingTask = Task.Run(async () =>
         {
             try
             {
-                await foreach (var item in next(cancellationToken))
+                await foreach (var item in next(producerToken))
                 {
-                    await writer.WriteAsync(item, cancellationToken).ConfigureAwait(false);
+                    await writer.WriteAsync(item, producerToken).ConfigureAwait(false);
                 }
+            }
+            catch (OperationCanceledException) when (producerToken.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                // The consumer left early and stopped the producer: not a stream failure, nobody to report it to
             }
             catch (Exception ex)
             {
@@ -85,16 +94,24 @@ public class StreamingExceptionHandlingBehavior<TRequest, TResponse>(
                 // Always close the channel to signal completion to the reader
                 writer.Complete();
             }
-        }, cancellationToken);
+        }, CancellationToken.None); // never skip the producer: only it completes the channel the consumer is reading
 
-        // Yield items from channel - completely safe, no try-catch needed
-        await foreach (var item in reader.ReadAllAsync(cancellationToken))
+        try
         {
-            yield return item;
-        }
+            // Yield items from channel - completely safe, no try-catch needed
+            await foreach (var item in reader.ReadAllAsync(cancellationToken))
+            {
+                yield return item;
+            }
 
-        // Wait for the processing task to complete
-        await processingTask;
+            // Wait for the processing task to complete
+            await processingTask;
+        }
+        finally
+        {
+            // No-op when the stream completed; stops the producer when the consumer left early
+            await BackgroundProducer.StopAsync(producerCts, processingTask);
+        }
 
         // After all items are delivered, handle the exception if one occurred
         if (caughtException != null)
@@ -113,42 +130,30 @@ public class StreamingExceptionHandlingBehavior<TRequest, TResponse>(
 
     /// <summary>
     /// Attempts to resolve and invoke an exception handler for the streaming exception.
-    /// Walks the exception type hierarchy from most specific to least specific,
-    /// using dynamic type construction since the exception type is only known at runtime.
+    /// Walks the exception type hierarchy from most specific to least specific; the closed handler types for each
+    /// exception type are built once and cached, so no reflection happens per call.
     /// </summary>
     private async Task<bool> TryHandleStreamExceptionAsync(
         TRequest request,
         Exception exception,
         CancellationToken cancellationToken)
     {
-        var exceptionType = exception.GetType();
-
-        while (exceptionType != null && exceptionType != typeof(object))
+        foreach (var invoker in ExceptionHandlerInvoker<TRequest, object>.ChainFor(exception.GetType()))
         {
-            var handlerType = typeof(IExceptionHandler<,,>).MakeGenericType(
-                typeof(TRequest), typeof(object), exceptionType);
-
-            var handler = _serviceProvider.GetService(handlerType);
+            var handler = _serviceProvider.GetService(invoker.HandlerType);
             if (handler != null)
             {
                 var context = new ExceptionHandlingContext<TRequest, object>(request, exception);
-                var handleMethod = handlerType.GetMethod(nameof(IExceptionHandler<TRequest, object, Exception>.HandleAsync));
-                if (handleMethod != null)
+                await invoker.InvokeAsync(handler, context, exception, cancellationToken);
+
+                if (_options.LogHandledExceptions)
                 {
-                    var task = (Task)handleMethod.Invoke(handler, [context, exception, cancellationToken])!;
-                    await task;
-
-                    if (_options.LogHandledExceptions)
-                    {
-                        _logger.LogWarning(exception, "Streaming exception handled for {RequestName} by {ExceptionType} handler",
-                            typeof(TRequest).Name, exception.GetType().Name);
-                    }
-
-                    return context.IsHandled;
+                    _logger.LogWarning(exception, "Streaming exception handled for {RequestName} by {ExceptionType} handler",
+                        typeof(TRequest).Name, exception.GetType().Name);
                 }
-            }
 
-            exceptionType = exceptionType.BaseType;
+                return context.IsHandled;
+            }
         }
 
         return false;

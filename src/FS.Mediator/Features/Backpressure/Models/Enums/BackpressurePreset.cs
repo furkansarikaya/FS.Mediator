@@ -53,7 +53,7 @@ public enum BackpressurePreset
     /// - Uses Drop strategy to maintain flow
     /// - Moderate buffer sizes (10,000 items)
     /// - Early intervention (70% watermark)
-    /// - Prefers newer items over older ones
+    /// - Keeps the newest items: when the buffer is full the oldest waiting item is dropped
     /// - Detailed metrics for optimization
     /// 
     /// Best for:
@@ -105,8 +105,7 @@ public enum BackpressurePreset
     /// - Uses Drop strategy for predictable latency
     /// - Small buffers for low latency (5,000 items)
     /// - Quick response to pressure (60% watermark)
-    /// - Always prefer newer items
-    /// - Fast measurement windows (10 seconds)
+    /// - Keeps the newest items: when the buffer is full the oldest waiting item is dropped
     /// 
     /// Best for:
     /// - Live video streaming
@@ -124,14 +123,13 @@ public enum BackpressurePreset
     /// you don't need every data point to get meaningful insights - a well-chosen
     /// sample can provide accurate results with much better resource efficiency.
     /// 
-    /// Strategy: Adaptive sampling with intelligent metrics
+    /// Strategy: Sample with large buffers
     /// Trade-offs: Statistically valid results, efficient resource usage, controlled data reduction
     /// 
     /// Configuration highlights:
-    /// - Uses Sample strategy with adaptive behavior
+    /// - Uses Sample strategy
     /// - Large buffers for batch processing (25,000 items)
-    /// - Intelligent sampling (10% under pressure)
-    /// - Adaptive backpressure that learns from patterns
+    /// - Keeps every 10th item while under pressure (SampleRate 10)
     /// - Comprehensive metrics for analysis
     /// 
     /// Best for:

@@ -30,7 +30,8 @@ public enum BackpressureStrategy
     Buffer,
     
     /// <summary>
-    /// Drop items when buffer capacity is exceeded.
+    /// Drop items when buffer capacity is exceeded. Which item is dropped is set by
+    /// <see cref="Options.BackpressureOptions.PreferNewerItems"/>: the oldest waiting item (default) or the incoming one.
     /// 
     /// **Pros:**
     /// - Bounded memory usage

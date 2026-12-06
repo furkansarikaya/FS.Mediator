@@ -1,7 +1,8 @@
-using System.Diagnostics;
+using FS.Mediator.Internal;
 using FS.Mediator.Features.RequestHandling.Core;
 using FS.Mediator.Features.Retry.Models.Enums;
 using FS.Mediator.Features.Retry.Models.Options;
+using FS.Mediator.Features.Telemetry;
 using Microsoft.Extensions.Logging;
 
 namespace FS.Mediator.Features.Retry.Behaviors;
@@ -19,20 +20,29 @@ namespace FS.Mediator.Features.Retry.Behaviors;
 /// </summary>
 /// <typeparam name="TRequest">The type of request being processed.</typeparam>
 /// <typeparam name="TResponse">The type of response returned by the request.</typeparam>
+/// <param name="logger">Logger that receives retry diagnostics.</param>
+/// <param name="options">Retry policy configuration.</param>
+/// <param name="timeProvider">Clock used for retry delays and the total retry time budget.
+/// Defaults to <see cref="TimeProvider.System"/>.</param>
+/// <param name="random">Source of the jitter used by <see cref="RetryStrategy.ExponentialBackoffWithJitter"/>.
+/// Defaults to a new <see cref="Random"/> instance.</param>
 public class RetryBehavior<TRequest, TResponse>(
     ILogger<RetryBehavior<TRequest, TResponse>> logger,
-    RetryPolicyOptions options) : IPipelineBehavior<TRequest, TResponse>
+    RetryPolicyOptions options,
+    TimeProvider? timeProvider = null,
+    Random? random = null) : IPipelineBehavior<TRequest, TResponse>
     where TRequest : IRequest<TResponse>
 {
     private readonly ILogger<RetryBehavior<TRequest, TResponse>> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-    private readonly RetryPolicyOptions _options = options ?? throw new ArgumentNullException(nameof(options));
-    private readonly Random _random = new(); // Used for jitter calculation
+    private readonly RetryPolicyOptions _options = OptionGuard.Validated(options, static o => o.Validate());
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+    private readonly Random _random = random ?? new Random(); // Used for jitter calculation
 
     /// <inheritdoc />
     public async Task<TResponse> HandleAsync(TRequest request, RequestHandlerDelegate<TResponse> next, CancellationToken cancellationToken = default)
     {
         var requestName = typeof(TRequest).Name;
-        var totalStopwatch = Stopwatch.StartNew();
+        var startTimestamp = _timeProvider.GetTimestamp();
         Exception? lastException = null;
 
         // Track our retry journey for detailed logging and debugging
@@ -49,6 +59,7 @@ public class RetryBehavior<TRequest, TResponse>(
                 {
                     _logger.LogInformation("Retrying request {RequestName} (attempt {Attempt}/{MaxAttempts})", 
                         requestName, attempt + 1, _options.MaxRetryAttempts + 1);
+                    MediatorInstrumentation.RecordRetry(TelemetryNames<TRequest>.TypeName, MediatorInstrumentation.Send);
                 }
 
                 // Execute the actual request handler
@@ -58,7 +69,7 @@ public class RetryBehavior<TRequest, TResponse>(
                 if (attempt > 0)
                 {
                     _logger.LogInformation("Request {RequestName} succeeded after {Attempt} retries in {TotalTime}ms", 
-                        requestName, attempt, totalStopwatch.ElapsedMilliseconds);
+                        requestName, attempt, _timeProvider.GetElapsedTime(startTimestamp).TotalMilliseconds);
                 }
                 
                 return result;
@@ -76,7 +87,7 @@ public class RetryBehavior<TRequest, TResponse>(
                 }
 
                 // Check if we've exceeded our total retry time budget
-                if (totalStopwatch.Elapsed >= _options.MaxTotalRetryTime)
+                if (_timeProvider.GetElapsedTime(startTimestamp) >= _options.MaxTotalRetryTime)
                 {
                     _logger.LogWarning("Request {RequestName} exceeded maximum total retry time ({MaxTime}ms) after {Attempts} attempts", 
                         requestName, _options.MaxTotalRetryTime.TotalMilliseconds, attempt + 1);
@@ -98,7 +109,7 @@ public class RetryBehavior<TRequest, TResponse>(
                     requestName, attempt + 1, ex.GetType().Name, ex.Message, delay.TotalMilliseconds);
 
                 // Wait for the calculated delay (unless cancellation is requested)
-                await Task.Delay(delay, cancellationToken);
+                await Task.Delay(delay, _timeProvider, cancellationToken);
             }
         }
 

@@ -89,37 +89,23 @@ public class ExceptionHandlingBehavior<TRequest, TResponse>(
 
     /// <summary>
     /// Attempts to resolve and invoke an exception handler for the specific exception type.
-    /// Walks up the exception type hierarchy from the most specific type to <see cref="Exception"/>,
-    /// using <c>MakeGenericType</c> to dynamically construct the handler interface type
-    /// since the exception type is only known at runtime.
+    /// Walks up the exception type hierarchy from the most specific type to <see cref="Exception"/>; the closed
+    /// handler types for each exception type are built once and cached, so no reflection happens per call.
     /// </summary>
     private async Task<bool> TryHandleExceptionAsync(
         ExceptionHandlingContext<TRequest, TResponse> context,
         Exception exception,
         CancellationToken cancellationToken)
     {
-        var exceptionType = exception.GetType();
-
         // Walk the exception type hierarchy from most specific to least specific
-        while (exceptionType != null && exceptionType != typeof(object))
+        foreach (var invoker in ExceptionHandlerInvoker<TRequest, TResponse>.ChainFor(exception.GetType()))
         {
-            var handlerType = typeof(IExceptionHandler<,,>).MakeGenericType(
-                typeof(TRequest), typeof(TResponse), exceptionType);
-
-            var handler = _serviceProvider.GetService(handlerType);
+            var handler = _serviceProvider.GetService(invoker.HandlerType);
             if (handler != null)
             {
-                // Invoke HandleAsync via reflection since the generic type is only known at runtime
-                var handleMethod = handlerType.GetMethod(nameof(IExceptionHandler<TRequest, TResponse, Exception>.HandleAsync));
-                if (handleMethod != null)
-                {
-                    var task = (Task)handleMethod.Invoke(handler, [context, exception, cancellationToken])!;
-                    await task;
-                    return true;
-                }
+                await invoker.InvokeAsync(handler, context, exception, cancellationToken);
+                return true;
             }
-
-            exceptionType = exceptionType.BaseType;
         }
 
         return false;

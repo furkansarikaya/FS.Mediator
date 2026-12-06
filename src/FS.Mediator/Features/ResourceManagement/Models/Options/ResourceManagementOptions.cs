@@ -1,3 +1,4 @@
+using FS.Mediator.Internal;
 using FS.Mediator.Features.ResourceManagement.Models.Enums;
 
 namespace FS.Mediator.Features.ResourceManagement.Models.Options;
@@ -57,16 +58,21 @@ public class ResourceManagementOptions
     public bool AutoTriggerGarbageCollection { get; set; } = false;
     
     /// <summary>
-    /// Gets or sets whether to force a full garbage collection (all generations).
-    /// This is more aggressive but can reclaim more memory at the cost of longer pauses.
-    /// Only applies when AutoTriggerGarbageCollection is true.
-    /// Default is false - use standard GC.
+    /// Gets or sets whether the <see cref="ResourceCleanupStrategy.Balanced"/> and
+    /// <see cref="ResourceCleanupStrategy.Aggressive"/> strategies ask the runtime to compact the large object heap at
+    /// the next full collection (the streaming behavior only for streams running longer than 10 minutes). It does not
+    /// itself run a full collection: only <see cref="ResourceCleanupStrategy.Aggressive"/> does. Only applies when
+    /// <see cref="AutoTriggerGarbageCollection"/> is true; <see cref="ResourceCleanupStrategy.Conservative"/> ignores it.
+    /// Default is false.
     /// </summary>
     public bool ForceFullGarbageCollection { get; set; } = false;
     
     /// <summary>
     /// Gets or sets the interval for monitoring resource usage (in seconds).
-    /// More frequent monitoring provides better responsiveness but uses more CPU.
+    /// The streaming behavior runs its periodic check (status log, growth-per-item and GC-frequency warnings) at most
+    /// once per interval while items flow (0 = on every item); its pressure check runs every 1,000 items regardless.
+    /// The request behavior checks every request before and after the handler and uses the interval only for its
+    /// periodic maintenance (dropping stale sessions and logging a summary).
     /// Default is 30 seconds.
     /// 
     /// Adjust based on your needs:
@@ -88,35 +94,12 @@ public class ResourceManagementOptions
     /// This provides valuable debugging information but adds overhead.
     /// Default is false - only enable for troubleshooting.
     /// 
-    /// Detailed stats include:
-    /// - Generation-specific GC counts
-    /// - Large object heap usage
-    /// - Working set vs. managed memory
-    /// - Memory pressure indicators
+    /// Logged at Debug level on every check: managed memory, collection counts per generation, working set, the
+    /// session's memory growth and duration (streams: also items processed, memory per item and items per second).
+    /// The request behavior also reports memory after a full collection, so with this option every check forces a
+    /// full blocking collection.
     /// </summary>
     public bool CollectDetailedMemoryStats { get; set; } = false;
-    
-    /// <summary>
-    /// Gets or sets the maximum number of concurrent disposable resources to track.
-    /// The behavior can track IDisposable resources and ensure they're properly cleaned up.
-    /// Default is 1000 resources.
-    /// 
-    /// Higher values provide better tracking but use more memory.
-    /// Set to 0 to disable resource tracking.
-    /// </summary>
-    public int MaxTrackedDisposableResources { get; set; } = 1000;
-    
-    /// <summary>
-    /// Gets or sets whether to track and clean up abandoned disposable resources.
-    /// This helps prevent resource leaks from handlers that forget to dispose resources.
-    /// Default is true.
-    /// 
-    /// When enabled, the behavior will:
-    /// - Track IDisposable objects created during request processing
-    /// - Automatically dispose them if not disposed by the handler
-    /// - Log warnings about undisposed resources
-    /// </summary>
-    public bool EnableDisposableResourceTracking { get; set; } = true;
     
     /// <summary>
     /// Gets or sets a custom action to execute when resource pressure is detected.
@@ -129,4 +112,19 @@ public class ResourceManagementOptions
     /// - Notify monitoring systems
     /// </summary>
     public Action<ResourcePressureContext>? CustomCleanupAction { get; set; }
+
+    /// <summary>
+    /// Throws when <see cref="MaxMemoryThresholdBytes"/> or <see cref="MemoryGrowthRateThresholdBytesPerSecond"/> is
+    /// negative (every check would report pressure) or <see cref="MonitoringIntervalSeconds"/> is negative
+    /// (0 = check on every item).
+    /// </summary>
+    internal void Validate()
+    {
+        OptionGuard.AtLeast(MaxMemoryThresholdBytes, 0, nameof(MaxMemoryThresholdBytes),
+            "Resource management MaxMemoryThresholdBytes must be zero or greater.");
+        OptionGuard.AtLeast(MemoryGrowthRateThresholdBytesPerSecond, 0, nameof(MemoryGrowthRateThresholdBytesPerSecond),
+            "Resource management MemoryGrowthRateThresholdBytesPerSecond must be zero or greater.");
+        OptionGuard.AtLeast(MonitoringIntervalSeconds, 0, nameof(MonitoringIntervalSeconds),
+            "Resource management MonitoringIntervalSeconds must be zero (check on every item) or greater.");
+    }
 }

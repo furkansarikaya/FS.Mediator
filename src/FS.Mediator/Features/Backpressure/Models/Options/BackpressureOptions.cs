@@ -45,6 +45,7 @@ public class BackpressureOptions
     /// - Huge objects (videos, large files): 100-1,000 items
     /// 
     /// Remember: It's better to trigger backpressure early than to run out of memory!
+    /// Must be at least 1.
     /// </summary>
     public int MaxBufferSize { get; set; } = 10_000;
     
@@ -55,6 +56,7 @@ public class BackpressureOptions
     /// 
     /// Example: With MaxBufferSize=10,000 and HighWaterMark=0.8, backpressure starts at 8,000 items.
     /// This gives your system time to react gracefully rather than hitting a hard wall.
+    /// Must be zero or greater; values above 1 put the trigger beyond the buffer capacity.
     /// </summary>
     public double HighWaterMarkThreshold { get; set; } = 0.8; // 80%
     
@@ -65,6 +67,8 @@ public class BackpressureOptions
     /// 
     /// This prevents "flapping" - rapidly turning backpressure on and off, which can cause instability.
     /// Think of it like a thermostat with a dead zone to prevent constant cycling.
+    /// The Block strategy holds the producer until the buffer is at or below this level.
+    /// Must be zero or greater.
     /// </summary>
     public double LowWaterMarkThreshold { get; set; } = 0.5; // 50%
     
@@ -93,66 +97,25 @@ public class BackpressureOptions
     /// - System stability is more important than data completeness
     /// 
     /// Example: SampleRate=5 means process 1 out of every 5 items (20% of data)
+    /// Must be at least 1.
     /// </summary>
     public int SampleRate { get; set; } = 2;
     
     /// <summary>
-    /// Gets or sets the time window for measuring producer vs consumer rates (in seconds).
-    /// This is your "measurement window" for detecting when backpressure is needed.
-    /// Default is 30 seconds - long enough to be meaningful, short enough to be responsive.
-    /// 
-    /// Shorter windows (5-15 seconds):
-    /// - More responsive to sudden spikes
-    /// - May trigger false alarms from temporary fluctuations
-    /// 
-    /// Longer windows (60-300 seconds):
-    /// - More stable, avoids false alarms
-    /// - Less responsive to genuine problems
-    /// 
-    /// The sweet spot is usually 15-60 seconds depending on your data patterns.
-    /// </summary>
-    public int MeasurementWindowSeconds { get; set; } = 30;
-    
-    /// <summary>
-    /// Gets or sets whether to prioritize newer or older items when dropping under pressure.
-    /// true = drop older items (tail drop), false = drop newer items (head drop).
+    /// Gets or sets which item the <see cref="BackpressureStrategy.Drop"/> strategy discards when the buffer is full
+    /// (<see cref="MaxBufferSize"/> items waiting for the consumer). Other strategies ignore it.
     /// Default is true - keep the most recent data.
-    /// 
-    /// This is a crucial business decision:
-    /// 
-    /// **Drop Older Items (true)**:
-    /// - Best for real-time data (stock prices, sensor readings)
-    /// - Ensures you always have the latest information
-    /// - Example: Keep the most recent temperature readings, discard old ones
-    /// 
-    /// **Drop Newer Items (false)**:
-    /// - Best for historical/sequential data (log processing, event streams)
-    /// - Maintains chronological order and completeness
-    /// - Example: Process log entries in order, reject new ones if overwhelmed
+    ///
+    /// - true (drop oldest): the oldest item still waiting in the buffer is discarded and the incoming item is
+    ///   buffered, so the consumer always catches up with the latest data. Best for real-time data where only the
+    ///   current value matters (prices, sensor readings, status updates).
+    /// - false (drop newest): the incoming item is discarded and the buffered items are kept, so what the consumer
+    ///   receives is an unbroken prefix of what was produced up to the moment the buffer filled. Best for
+    ///   sequential data (log entries, events) where a gap at the end is preferable to gaps in the middle.
+    ///
+    /// Either way the delivered items keep their production order, and each discarded item counts as dropped.
     /// </summary>
     public bool PreferNewerItems { get; set; } = true;
-    
-    /// <summary>
-    /// Gets or sets whether to enable adaptive backpressure that adjusts strategy based on conditions.
-    /// When enabled, the system can automatically switch between strategies for optimal performance.
-    /// Default is false - use a single consistent strategy.
-    /// 
-    /// Adaptive backpressure is like having a smart traffic management system that:
-    /// - Uses different strategies based on traffic patterns
-    /// - Learns from historical data to make better decisions
-    /// - Automatically adjusts thresholds based on system performance
-    /// 
-    /// Enable this for:
-    /// - Variable workloads with unpredictable patterns
-    /// - Systems that need to optimize for different objectives over time
-    /// - Production systems with sophisticated monitoring
-    /// 
-    /// Keep disabled for:
-    /// - Predictable workloads
-    /// - Systems where consistency is more important than optimization
-    /// - Development/testing environments
-    /// </summary>
-    public bool EnableAdaptiveBackpressure { get; set; } = false;
     
     /// <summary>
     /// Gets or sets custom logic for determining when to apply backpressure.
@@ -201,4 +164,24 @@ public class BackpressureOptions
     /// - Troubleshooting performance issues
     /// </summary>
     public bool CollectDetailedMetrics { get; set; } = true;
+
+    /// <summary>
+    /// Throws <see cref="ArgumentOutOfRangeException"/> for values the behavior cannot work with
+    /// (a non-positive buffer size or sample rate, a negative or NaN watermark threshold).
+    /// </summary>
+    internal void Validate()
+    {
+        if (MaxBufferSize < 1)
+            throw new ArgumentOutOfRangeException(nameof(MaxBufferSize), MaxBufferSize,
+                "Backpressure MaxBufferSize must be at least 1.");
+        if (SampleRate < 1)
+            throw new ArgumentOutOfRangeException(nameof(SampleRate), SampleRate,
+                "Backpressure SampleRate must be at least 1 (1 = keep every item, 2 = every other item, ...).");
+        if (!(HighWaterMarkThreshold >= 0))
+            throw new ArgumentOutOfRangeException(nameof(HighWaterMarkThreshold), HighWaterMarkThreshold,
+                "Backpressure HighWaterMarkThreshold must be a fraction of MaxBufferSize that is zero or greater.");
+        if (!(LowWaterMarkThreshold >= 0))
+            throw new ArgumentOutOfRangeException(nameof(LowWaterMarkThreshold), LowWaterMarkThreshold,
+                "Backpressure LowWaterMarkThreshold must be a fraction of MaxBufferSize that is zero or greater.");
+    }
 }

@@ -1,4 +1,6 @@
+using FS.Mediator.Internal;
 using FS.Mediator.Features.RequestHandling.Core;
+using FS.Mediator.Features.Telemetry;
 using FS.Mediator.Features.Timeout.Exceptions;
 using FS.Mediator.Features.Timeout.Models.Options;
 using Microsoft.Extensions.Logging;
@@ -36,11 +38,13 @@ namespace FS.Mediator.Features.Timeout.Behaviors;
 /// <typeparam name="TResponse">The type of response returned by the request.</typeparam>
 public class TimeoutBehavior<TRequest, TResponse>(
     ILogger<TimeoutBehavior<TRequest, TResponse>> logger,
-    TimeoutOptions options) : IPipelineBehavior<TRequest, TResponse>
+    TimeoutOptions options,
+    TimeProvider? timeProvider = null) : IPipelineBehavior<TRequest, TResponse>
     where TRequest : IRequest<TResponse>
 {
     private readonly ILogger<TimeoutBehavior<TRequest, TResponse>> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-    private readonly TimeoutOptions _options = options ?? throw new ArgumentNullException(nameof(options));
+    private readonly TimeoutOptions _options = OptionGuard.Validated(options, static o => o.Validate());
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
     /// <inheritdoc />
     public async Task<TResponse> HandleAsync(TRequest request, RequestHandlerDelegate<TResponse> next, CancellationToken cancellationToken = default)
@@ -52,8 +56,8 @@ public class TimeoutBehavior<TRequest, TResponse>(
 
         // Create a linked token source that cancels when either the caller's token
         // or our timeout token fires - whichever comes first
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutCts.CancelAfter(timeout);
+        using var timerCts = new CancellationTokenSource(timeout, _timeProvider);
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timerCts.Token);
 
         try
         {
@@ -64,6 +68,7 @@ public class TimeoutBehavior<TRequest, TResponse>(
             // The caller's token was NOT cancelled, so this was our timeout that fired.
             // Wrap it in MediatorTimeoutException for targeted exception handling.
             _logger.LogWarning("Request {RequestName} timed out after {Timeout}s", requestName, timeout.TotalSeconds);
+            MediatorInstrumentation.RecordTimeout(TelemetryNames<TRequest>.TypeName, MediatorInstrumentation.Send);
             throw new MediatorTimeoutException(typeof(TRequest), timeout, ex);
         }
         // If cancellationToken.IsCancellationRequested is true, the OperationCanceledException

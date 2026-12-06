@@ -2,19 +2,19 @@
 
     <PropertyGroup>
         <!-- Target Framework Configuration -->
-        <TargetFramework>net10.0</TargetFramework>
+        <TargetFramework>net11.0</TargetFramework>
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
         <LangVersion>latest</LangVersion>
 
         <!-- Package Information -->
         <PackageId>FS.Mediator</PackageId>
-        <Version>10.0.5</Version>
+        <Version>11.0.0</Version>
         <Authors>Furkan Sarıkaya</Authors>
         <Company>Furkan Sarıkaya</Company>
         <Product>FS.Mediator</Product>
-        <Description>A comprehensive, high-performance mediator library for .NET with advanced streaming capabilities, built-in resilience patterns (circuit breaker, retry, backpressure), and sophisticated resource management. Perfect for building scalable microservices and data processing applications.</Description>
-        <PackageTags>mediator;streaming;circuit-breaker;retry;backpressure;cqrs;resource-management;performance;resilience;patterns;validation;timeout;exception-handling;preprocessor</PackageTags>
+        <Description>Fast, dependency-free mediator for .NET 11: requests, notifications and IAsyncEnumerable streaming with built-in retry, circuit breaker, timeout, backpressure, validation and exception handling pipelines, OpenTelemetry-compatible tracing and metrics, and health reporting.</Description>
+        <PackageTags>mediator;cqrs;pipeline;streaming;iasyncenumerable;notifications;resilience;retry;circuit-breaker;timeout;backpressure;validation;opentelemetry;health-checks</PackageTags>
 
         <!-- Package Metadata -->
         <PackageProjectUrl>https://github.com/furkansarikaya/FS.Mediator</PackageProjectUrl>
@@ -25,51 +25,41 @@
         <PackageIcon>icon.png</PackageIcon>
 
         <!-- Package Documentation -->
-        <DocumentationFile>bin\$(Configuration)\$(TargetFramework)\$(AssemblyName).xml</DocumentationFile>
         <GenerateDocumentationFile>true</GenerateDocumentationFile>
 
         <!-- Package Release Notes -->
-        <PackageReleaseNotes>
-            Version 10.0.2 - Cross-Cutting Concerns Release
+        <PackageReleaseNotes>FS.Mediator 11.0 targets .NET 11 and has no package dependencies.
+New: reflection-free cached dispatch (~0.13 µs per SendAsync), void requests (IRequest / IRequestHandler&lt;T&gt;), notification publish strategies, OpenTelemetry-compatible tracing and metrics, circuit breaker health reporting for readiness probes, stream operators (BatchByCountOrTime, SelectParallel, RateLimit), resumable streaming retries and options validation.
+Fixed: pull-driven streaming behaviors (no more buffering the whole source for slow consumers), streaming packages that never retried, O(1) circuit breaker decisions, exception unwrapping, interceptor and scanning bugs and more. Options that never had an effect were removed.
+Breaking changes and the full list: https://github.com/furkansarikaya/FS.Mediator/blob/main/CHANGELOG.md</PackageReleaseNotes>
 
-            New Features:
-            • Request Validation: IValidator&lt;T&gt; interface with severity levels, structured errors, and streaming support
-            • Centralized Exception Handling: IExceptionHandler&lt;TRequest, TResponse, TException&gt; with recovery responses
-            • Timeout Management: Request/stream timeout enforcement with presets (QuickResponse, Standard, LongRunning, Batch, ExternalApi)
-            • Pre/Post Processors: IRequestPreProcessor and IRequestPostProcessor hooks for authorization, logging, caching, and enrichment
-
-            Previous Features (9.0.0):
-            • Complete mediator pattern implementation with request/response and notification handling
-            • Advanced streaming capabilities with IAsyncEnumerable support
-            • Built-in resilience patterns: Circuit Breaker, Retry, Backpressure handling
-            • Comprehensive resource management and memory monitoring
-            • Health checking and diagnostics for streaming operations
-            • Performance monitoring and optimization behaviors
-            • Extensive logging and telemetry support
-            • Pipeline behaviors for cross-cutting concerns
-            • Request/Response interceptors
-            • Multiple configuration presets for common scenarios
-        </PackageReleaseNotes>
-
-        <!-- Build Configuration -->
-        <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
+        <!-- Symbols: portable PDBs in a .snupkg; Source Link is built into the SDK (no package needed) -->
+        <DebugType>portable</DebugType>
+        <EmbedUntrackedSources>true</EmbedUntrackedSources>
         <IncludeSymbols>true</IncludeSymbols>
         <SymbolPackageFormat>snupkg</SymbolPackageFormat>
 
         <!-- Assembly Information -->
         <AssemblyTitle>FS.Mediator</AssemblyTitle>
         <AssemblyDescription>Advanced mediator library with streaming and resilience patterns</AssemblyDescription>
-        <Copyright>Copyright © 2025 Furkan Sarıkaya</Copyright>
+        <Copyright>Copyright © 2026 Furkan Sarıkaya</Copyright>
 
-        <!-- Optional: Strong naming for enterprise scenarios -->
-        <!-- <SignAssembly>true</SignAssembly> -->
-        <!-- <AssemblyOriginatorKeyFile>key.snk</AssemblyOriginatorKeyFile> -->
+        <!-- Package validation; once 11.0.0 is on nuget.org, add <PackageValidationBaselineVersion>11.0.0</PackageValidationBaselineVersion>
+             so later 11.x builds fail on breaking public API changes -->
+        <EnablePackageValidation>true</EnablePackageValidation>
     </PropertyGroup>
 
-    <!-- Package Dependencies -->
+    <!-- Deterministic paths and Source Link metadata for packages built in CI -->
+    <PropertyGroup Condition="'$(GITHUB_ACTIONS)' == 'true'">
+        <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+    </PropertyGroup>
+
+    <!-- Package Dependencies:
+         Microsoft.Extensions.DependencyInjection.Abstractions and Microsoft.Extensions.Logging.Abstractions
+         ship in the Microsoft.NETCore.App shared framework starting with .NET 11, so no PackageReference is needed. -->
+
     <ItemGroup>
-        <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.5" />
-        <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.5" />
+        <InternalsVisibleTo Include="FS.Mediator.Tests" />
     </ItemGroup>
 
     <!-- Include README in package -->
@@ -81,23 +71,5 @@
     <ItemGroup>
         <None Include="icon.png" Pack="true" PackagePath="" />
     </ItemGroup>
-
-    <!-- Analyzer and Code Quality -->
-    <ItemGroup>
-        <PackageReference Include="Microsoft.CodeAnalysis.Analyzers" Version="5.3.0" PrivateAssets="all" />
-        <PackageReference Include="Microsoft.CodeAnalysis.NetAnalyzers" Version="10.0.201" PrivateAssets="all" />
-    </ItemGroup>
-
-    <!-- Development Dependencies (not included in package) -->
-    <ItemGroup>
-        <PackageReference Include="Microsoft.SourceLink.GitHub" Version="10.0.201" PrivateAssets="All" />
-    </ItemGroup>
-
-    <!-- Compiler Configuration for Performance -->
-    <PropertyGroup Condition="'$(Configuration)' == 'Release'">
-        <Optimize>true</Optimize>
-        <DebugType>pdbonly</DebugType>
-        <DebugSymbols>true</DebugSymbols>
-    </PropertyGroup>
 
 </Project>

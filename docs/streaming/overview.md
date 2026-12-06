@@ -1,75 +1,101 @@
-# Streaming Overview in FS.Mediator
+# Streaming
 
-```mermaid
-flowchart TD
-    A[Stream Sources] --> B[FS.Mediator]
-    B --> C[Stream Processing]
-    C --> D[Stream Consumers]
-    B --> E[Monitoring]
-```
+A stream request returns an `IAsyncEnumerable<T>`: the handler yields items one at a time and the caller consumes
+them with `await foreach`. Nothing is loaded into memory as a whole.
 
-## Core Components
+## Define and consume a stream
 
-### 1. Stream Sources
 ```csharp
-// Database change feed
-public async IAsyncEnumerable<Change> GetDatabaseChanges()
+using System.Runtime.CompilerServices;
+using FS.Mediator.Features.StreamHandling.Core;
 
-// External API stream
-public async IAsyncEnumerable<Quote> GetStockQuotes()
+public record ExportUsers(string Country) : IStreamRequest<User>;
 
-// Event stream
-public async IAsyncEnumerable<Event> GetEventStream()
-```
-
-### 2. Stream Processing
-```csharp
-services.AddFSMediator(cfg => 
+public class ExportUsersHandler(IUserRepository users) : IStreamRequestHandler<ExportUsers, User>
 {
-    cfg.AddStreamingBehaviors(
-        logging: true,
-        metrics: true,
-        backpressure: BackpressureStrategy.Buffer
-    );
-});
+    public async IAsyncEnumerable<User> HandleAsync(ExportUsers request,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        await foreach (var user in users.QueryByCountryAsync(request.Country, cancellationToken))
+            yield return user;
+    }
+}
 ```
 
-## Architecture
+(`IUserRepository` stands for your own data access.)
+
+```csharp
+await foreach (var user in mediator.CreateStream(new ExportUsers("TR"), ct))
+    Console.WriteLine(user.Name);
+```
+
+Stream handlers are found by the `AddFSMediator` assembly scan, like request handlers. A stream request has exactly
+one handler; without one, enumeration throws `HandlerNotFoundException`.
+
+## Things to know
+
+- **Nothing runs until you enumerate.** `CreateStream` returns immediately; the handler, the behaviors and any
+  failure (missing handler, validation, open circuit) happen on the first `MoveNextAsync`.
+- **Mark the token `[EnumeratorCancellation]`** in the handler. That is how the token passed to `CreateStream`
+  (or to `WithCancellation`) reaches your code.
+- **Stopping early is fine.** `break` out of the `await foreach` and the stream is disposed: the handler's `finally`
+  blocks run and every built-in behavior stops its work.
+- **Each enumeration is a new run.** Enumerating the returned sequence twice runs the handler twice.
+
+### Untyped requests
+
+When the request type is only known at runtime, pass it as `object`. The stream goes through the same handler and
+behaviors and yields boxed items:
+
+```csharp
+object request = new ExportUsers("TR");
+await foreach (object? item in mediator.CreateStream(request, ct))
+    Console.WriteLine(item);
+```
+
+The object must implement `IStreamRequest<T>` for some `T`; otherwise an `ArgumentException` is thrown.
+
+## Pull-driven by design
+
+A plain `IAsyncEnumerable` is pull-driven: the handler runs up to its next `yield return` only when the consumer asks
+for the next item. FS.Mediator's streaming behaviors preserve that. Each built-in behavior passes items along one at
+a time and reads the next one from its source only after the consumer took the previous one.
 
 ```mermaid
 flowchart LR
-    S1[Source 1] --> M[Mediator]
-    S2[Source 2] --> M
-    M -->|Transform| P[Processor]
-    P --> C1[Consumer 1]
-    P --> C2[Consumer 2]
-    M -->|Metrics| O[Monitoring]
+    C[Consumer] -- "asks for next item" --> B[Behaviors]
+    B -- "asks for next item" --> H[Handler]
+    H -- one item --> B
+    B -- one item --> C
 ```
 
-## Key Benefits
+What this means in practice:
 
-| Feature | Advantage |
-|---------|-----------|
-| Async Streams | Efficient memory usage |
-| Cancellation | Responsive termination |
-| Backpressure | System protection |
-| Monitoring | Real-time visibility |
+- **A slow consumer slows the source down; it does not fill memory.** A consumer that takes 1 second per item reads
+  the database at one row per second, whatever behaviors are registered.
+- **Time limits measure the source, not the consumer.** The streaming timeout, the retry time budget, stall
+  detection and the performance and logging figures all leave out the time an item spent waiting for the consumer.
+  A slow consumer cannot make a healthy source time out or look slow.
+- **The exception is the backpressure behavior**, whose purpose is to read ahead into a bounded buffer. See
+  [Backpressure](../resilience/backpressure.md).
 
-## Getting Started
+Custom behaviors should keep this property; see
+[Custom behaviors](../configuration/custom-behaviors.md#rules-for-streaming-behaviors).
 
-1. **Basic Streaming**:
-   - [Simple Stream Example](../streaming/basic-streaming.md)
+## Failures in the middle of a stream
 
-2. **Advanced Patterns**:
-   - [Parallel Processing](../streaming/advanced-streaming.md)
-   - [Error Handling](../resilience/circuit-breaker.md#error-handling)
+A stream can fail after it already delivered items. Items delivered before the failure stay delivered; the exception
+arrives on the `MoveNextAsync` after the last one. What happens next depends on the behaviors you registered:
 
-3. **Production Ready**:
-   - [Monitoring Setup](../monitoring/metrics.md)
-   - [Performance Tuning](../streaming/performance-tips.md)
+| Behavior | Effect on a mid-stream failure |
+|---|---|
+| none | The handler's exception reaches the consumer |
+| [Streaming retry](../resilience/retry-patterns.md#streaming-retry) | The handler is run again; the consumer may see items twice unless `ResumeFromLastPosition` is used |
+| [Streaming exception handling](../configuration/exception-handling.md#streaming) | A handler may mark the failure as handled, ending the stream normally |
+| [Streaming circuit breaker](../resilience/circuit-breaker.md#streaming-circuit-breaker) | Records the failure and reports it as `StreamingOperationException` |
 
-## Next Steps
+## Next steps
 
-- [Explore Basic Streaming](../streaming/basic-streaming.md)
-- [Learn Advanced Patterns](../streaming/advanced-streaming.md)
-- [Review Monitoring](../monitoring/metrics.md)
+- [Streaming behaviors](behaviors.md): logging, performance, validation, timeout, retry, circuit breaker, packages
+- [Stream operators](operators.md): batching, bounded parallelism, rate limiting
+- [Stream health checks](../monitoring/stream-health.md)

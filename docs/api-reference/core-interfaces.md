@@ -1,271 +1,278 @@
-# Core Interfaces Reference
+# Core interfaces
 
-## Interface Architecture Overview
+All namespaces start with `FS.Mediator.Features.`. Signatures are shown as declared.
 
-```mermaid
-flowchart TD
-    A[Client] -->|IRequest<T>| B[Mediator]
-    B -->|IRequestHandler| C[Handler]
-    B -->|IPipelineBehavior| D[Behaviors]
-    D --> C
-    C -->|TResponse| B
-    B -->|TResponse| A
-```
+## IMediator
 
-## Fundamental Interfaces
+`RequestHandling.Core`
 
-### IRequest<TResponse>
-**Purpose**: Base marker interface for all request types
-
-```mermaid
-flowchart LR
-    Client -->|Create| Request[IRequest<T>]
-    Request -->|Send| Mediator
-```
-
-**Key Features**:
-- Generic type parameter defines response type
-- No required members (pure marker interface)
-- Enables strong typing of request/response pairs
-
-**Example**:
 ```csharp
-// Query example
-public record GetUserByIdQuery(int UserId) : IRequest<UserDto>;
-
-// Command example
-public record CreateUserCommand(string Name, string Email) : IRequest<CreationResult>;
-
-// Response DTO
-public record UserDto(int Id, string Name, string Email);
-```
-
-### IRequestHandler<TRequest, TResponse>
-**Purpose**: Processes specific request types
-
-```mermaid
-flowchart LR
-    Mediator -->|Dispatch| Handler[IRequestHandler]
-    Handler -->|Execute| BusinessLogic
-    BusinessLogic -->|Return| Handler
-    Handler -->|TResponse| Mediator
-```
-
-**Implementation Guide**:
-1. One handler per request type
-2. Should contain minimal logic
-3. Coordinate domain services
-
-**Full Example**:
-```csharp
-public class GetUserHandler : IRequestHandler<GetUserByIdQuery, UserDto>
+public interface IMediator
 {
-    private readonly IUserRepository _repository;
-    
-    public GetUserHandler(IUserRepository repository)
-    {
-        _repository = repository;
-    }
+    Task<TResponse> SendAsync<TResponse>(IRequest<TResponse> request, CancellationToken cancellationToken = default);
+    Task SendAsync(IRequest<Unit> request, CancellationToken cancellationToken = default);
+    Task SendAsync<TRequest>(TRequest request, CancellationToken cancellationToken = default) where TRequest : IRequest;
 
-    public async Task<UserDto> HandleAsync(
-        GetUserByIdQuery query, 
-        CancellationToken ct)
-    {
-        var user = await _repository.GetByIdAsync(query.UserId, ct);
-        return new UserDto(user);
-    }
+    IAsyncEnumerable<TResponse> CreateStream<TResponse>(IStreamRequest<TResponse> request, CancellationToken cancellationToken = default);
+    IAsyncEnumerable<object?> CreateStream(object request, CancellationToken cancellationToken = default);
+
+    Task PublishAsync<TNotification>(TNotification notification, CancellationToken cancellationToken = default) where TNotification : INotification;
+    Task PublishAsync(object notification, CancellationToken cancellationToken = default);
 }
 ```
 
-## Pipeline Interfaces
+Registered as a scoped service by `AddFSMediator`.
 
-### IPipelineBehavior<TRequest, TResponse>
-**Purpose**: Middleware for cross-cutting concerns
+## Requests
 
-```mermaid
-flowchart TD
-    A[Request] --> B[Behavior1]
-    B --> C[Behavior2]
-    C --> D[Handler]
-    D --> C
-    C --> B
-    B --> A
-```
+`RequestHandling.Core`
 
-**Common Use Cases**:
-1. Logging
-2. Validation
-3. Retry mechanisms
-4. Performance monitoring
-
-**Advanced Example**:
 ```csharp
-public class ValidationBehavior<TRequest, TResponse> 
-    : IPipelineBehavior<TRequest, TResponse>
-    where TRequest : notnull
+public interface IBaseRequest { }
+public interface IRequest<out TResponse> : IBaseRequest { }
+public interface IRequest : IRequest<Unit> { }
+
+public interface IRequestHandler<in TRequest, TResponse> where TRequest : IRequest<TResponse>
 {
-    private readonly IValidator<TRequest> _validator;
+    Task<TResponse> HandleAsync(TRequest request, CancellationToken cancellationToken = default);
+}
 
-    public ValidationBehavior(IValidator<TRequest> validator)
-    {
-        _validator = validator;
-    }
+public interface IRequestHandler<in TRequest> where TRequest : IRequest
+{
+    Task HandleAsync(TRequest request, CancellationToken cancellationToken = default);
+}
 
-    public async Task<TResponse> HandleAsync(
-        TRequest request,
-        RequestHandlerDelegate<TResponse> next,
-        CancellationToken ct)
-    {
-        var results = await _validator.ValidateAsync(request, ct);
-        if (!results.IsValid)
-        {
-            throw new ValidationException(results.Errors);
-        }
-        
-        return await next();
-    }
+public readonly struct Unit : IEquatable<Unit>
+{
+    public static readonly Unit Value;
 }
 ```
 
-## Specialized Interfaces
+## Notifications
 
-### Streaming Interfaces
-```mermaid
-sequenceDiagram
-    Client->>+Mediator: IStreamRequest<T>
-    Mediator->>+Handler: IStreamRequestHandler
-    Handler-->>-Mediator: IAsyncEnumerable<T>
-    Mediator-->>-Client: IAsyncEnumerable<T>
-```
+`NotificationHandling.Core`
 
-**Streaming Example**:
 ```csharp
-public record UserSearchQuery(string SearchTerm) : IStreamRequest<UserDto>;
+public interface INotification { }
 
-public class UserSearchHandler : IStreamRequestHandler<UserSearchQuery, UserDto>
+public interface INotificationHandler<in TNotification> where TNotification : INotification
 {
-    public async IAsyncEnumerable<UserDto> HandleAsync(
-        UserSearchQuery query,
-        [EnumeratorCancellation] CancellationToken ct)
-    {
-        await foreach (var user in _repository.SearchAsync(query.SearchTerm, ct))
-        {
-            yield return new UserDto(user);
-        }
-    }
+    Task HandleAsync(TNotification notification, CancellationToken cancellationToken = default);
+}
+
+public interface INotificationPublisher
+{
+    Task PublishAsync<TNotification>(
+        IReadOnlyList<INotificationHandler<TNotification>> handlers,
+        TNotification notification,
+        CancellationToken cancellationToken)
+        where TNotification : INotification;
 }
 ```
 
-## Validation Interface
+Built-in publishers (`NotificationHandling.Publishers`): `ParallelNotificationPublisher`,
+`SequentialNotificationPublisher`, `SequentialContinueOnExceptionNotificationPublisher`.
+See [Notifications](../configuration/notifications.md).
 
-### IValidator&lt;TRequest&gt;
-**Purpose**: Validates requests before handler execution
+## Streams
+
+`StreamHandling.Core`
 
 ```csharp
+public interface IStreamRequest<out TResponse> { }
+
+public interface IStreamRequestHandler<in TRequest, out TResponse> where TRequest : IStreamRequest<TResponse>
+{
+    IAsyncEnumerable<TResponse> HandleAsync(TRequest request, CancellationToken cancellationToken = default);
+}
+```
+
+## Pipeline behaviors
+
+```csharp
+// RequestHandling.Core
+public delegate Task<TResponse> RequestHandlerDelegate<TResponse>(CancellationToken cancellationToken = default);
+
+public interface IPipelineBehavior<in TRequest, TResponse> where TRequest : notnull
+{
+    Task<TResponse> HandleAsync(TRequest request, RequestHandlerDelegate<TResponse> next, CancellationToken cancellationToken = default);
+}
+
+// StreamHandling.Core
+public delegate IAsyncEnumerable<TResponse> StreamRequestHandlerDelegate<TResponse>(CancellationToken cancellationToken = default);
+
+public interface IStreamPipelineBehavior<in TRequest, TResponse> where TRequest : IStreamRequest<TResponse>
+{
+    IAsyncEnumerable<TResponse> HandleAsync(TRequest request, StreamRequestHandlerDelegate<TResponse> next, CancellationToken cancellationToken = default);
+}
+```
+
+See [Custom behaviors](../configuration/custom-behaviors.md).
+
+## Interceptors
+
+`RequestHandling.Interceptors`
+
+```csharp
+public interface IRequestInterceptor<TRequest, TResponse> where TRequest : IRequest<TResponse>
+{
+    Task<TRequest> InterceptRequestAsync(TRequest request, CancellationToken cancellationToken = default);
+}
+
+public interface IResponseInterceptor<in TRequest, TResponse> where TRequest : IRequest<TResponse>
+{
+    Task<TResponse> InterceptResponseAsync(TRequest request, TResponse response, CancellationToken cancellationToken = default);
+}
+
+public interface IGlobalRequestInterceptor
+{
+    Task<object> InterceptRequestAsync(object request, CancellationToken cancellationToken = default);
+    bool ShouldIntercept(Type requestType) => true;
+}
+
+public interface IGlobalResponseInterceptor
+{
+    Task<object?> InterceptResponseAsync(object request, object? response, CancellationToken cancellationToken = default);
+    bool ShouldIntercept(Type requestType, Type responseType) => true;
+}
+```
+
+See [Interceptors](../configuration/interceptors.md).
+
+## Validation
+
+```csharp
+// Validation.Core
 public interface IValidator<in TRequest>
 {
-    Task<ValidationResult> ValidateAsync(TRequest request, CancellationToken ct);
+    Task<IEnumerable<ValidationFailure>> ValidateAsync(TRequest request, CancellationToken cancellationToken = default);
 }
 ```
 
-**Usage**:
-```csharp
-public class CreateUserValidator : IValidator<CreateUserCommand>
-{
-    public Task<ValidationResult> ValidateAsync(CreateUserCommand request, CancellationToken ct)
-    {
-        var failures = new List<ValidationFailure>();
-        if (string.IsNullOrWhiteSpace(request.Name))
-            failures.Add(new ValidationFailure(nameof(request.Name), "Name is required."));
-        return Task.FromResult(new ValidationResult(failures));
-    }
-}
-```
+`ValidationFailure` (`Validation.Models`), `ValidationSeverity` (`Validation.Models.Enums`), `ValidationException`
+(`Validation.Exceptions`). See [Validation](../configuration/validation.md).
 
-See the [Validation Guide](../configuration/validation.md) for severity levels and streaming validation.
-
-## Exception Handling Interface
-
-### IExceptionHandler&lt;TRequest, TResponse, TException&gt;
-**Purpose**: Handles specific exception types thrown during request processing
+## Exception handling
 
 ```csharp
-public interface IExceptionHandler<in TRequest, TResponse, in TException>
-    where TRequest : notnull
-    where TException : Exception
+// ExceptionHandling.Core
+public interface IExceptionHandler<TRequest, TResponse, in TException> where TException : Exception
 {
-    Task HandleAsync(
-        TRequest request,
-        TException exception,
-        ExceptionHandlingContext<TResponse> context,
-        CancellationToken ct);
+    Task HandleAsync(ExceptionHandlingContext<TRequest, TResponse> context, TException exception, CancellationToken cancellationToken = default);
+}
+
+// ExceptionHandling.Models
+public class ExceptionHandlingContext<TRequest, TResponse>
+{
+    public TRequest Request { get; }
+    public Exception Exception { get; }
+    public TResponse? Response { get; }
+    public bool IsHandled { get; }
+    public void SetResponse(TResponse response);
 }
 ```
 
-**Usage**:
-```csharp
-public class NotFoundHandler : IExceptionHandler<GetUserQuery, UserDto, UserNotFoundException>
-{
-    public Task HandleAsync(
-        GetUserQuery request, UserNotFoundException exception,
-        ExceptionHandlingContext<UserDto> context, CancellationToken ct)
-    {
-        context.SetResponse(UserDto.Empty);
-        return Task.CompletedTask;
-    }
-}
-```
+See [Exception handling](../configuration/exception-handling.md).
 
-See the [Exception Handling Guide](../configuration/exception-handling.md) for type hierarchy resolution and options.
+## Processors
 
-## Processor Interfaces
-
-### IRequestPreProcessor&lt;TRequest&gt;
-**Purpose**: Runs logic before the handler executes
+`Processing.Core`
 
 ```csharp
 public interface IRequestPreProcessor<in TRequest>
-    where TRequest : notnull
 {
-    Task ProcessAsync(TRequest request, CancellationToken ct);
+    Task ProcessAsync(TRequest request, CancellationToken cancellationToken = default);
+}
+
+public interface IRequestPostProcessor<in TRequest, in TResponse>
+{
+    Task ProcessAsync(TRequest request, TResponse response, CancellationToken cancellationToken = default);
 }
 ```
 
-### IRequestPostProcessor&lt;TRequest, TResponse&gt;
-**Purpose**: Runs logic after the handler completes successfully
+See [Processors](../configuration/processors.md).
+
+## Health
 
 ```csharp
-public interface IRequestPostProcessor<in TRequest, in TResponse>
-    where TRequest : notnull
+// HealthReporting.Core
+public interface IMediatorHealthReporter
 {
-    Task ProcessAsync(TRequest request, TResponse response, CancellationToken ct);
+    MediatorHealthReport GetReport();
+}
+
+// HealthChecking.Services
+public interface IStreamHealthReporter
+{
+    Task ReportHealthAsync(StreamHealthMetrics metrics, CancellationToken cancellationToken = default);
+    Task ReportCriticalIssueAsync(StreamHealthMetrics metrics, HealthWarning warning, CancellationToken cancellationToken = default);
 }
 ```
 
-See the [Pre/Post Processor Guide](../configuration/processors.md) for use cases and exception isolation.
+`MediatorHealthReport { Status, Circuits }`, `CircuitBreakerHealth { RequestType, Kind, State, FailureCount,
+TotalCount, LastStateChange, OpenUntil }`, `MediatorHealthStatus { Healthy, Degraded, Unhealthy }` and
+`CircuitBreakerKind { Request, Stream }` live in `HealthReporting.Models`. See
+[Health reporting](../monitoring/health-checks.md) and [Stream health checks](../monitoring/stream-health.md).
 
-## Best Practices
+## Testing seams
 
-```mermaid
-flowchart TD
-    A[Good Practices] --> B[Single Responsibility]
-    A --> C[Explicit Dependencies]
-    A --> D[Async All The Way]
-    A --> E[Proper Cancellation]
-    A --> F[Minimal Logic in Handlers]
+```csharp
+// ResourceManagement.Core
+public interface IGarbageCollector
+{
+    int MaxGeneration { get; }
+    long GetTotalMemory(bool forceFullCollection);
+    int CollectionCount(int generation);
+    void Collect();
+    void Collect(int generation, GCCollectionMode mode = GCCollectionMode.Default, bool blocking = true);
+    void WaitForPendingFinalizers();
+}
 ```
 
-1. **Handler Design**:
-   - Thin handlers (delegate to domain services)
-   - Pure functions when possible
-   - Avoid business logic in behaviors
+`SystemGarbageCollector.Instance` is the default implementation. Time comes from `System.TimeProvider`. See
+[Testing](../testing.md).
 
-2. **Performance Considerations**:
-   - Avoid expensive operations in behaviors
-   - Use ValueTask for hot paths
-   - Consider handler pooling for high throughput
+## Telemetry names
 
-## Next Steps
-- [Behavior Configuration](behaviors.md)
-- [Streaming Guide](streaming.md)
-- [Configuration Reference](configuration.md)
+```csharp
+// Telemetry
+public static class MediatorTelemetry
+{
+    public const string ActivitySourceName = "FS.Mediator";
+    public const string MeterName = "FS.Mediator";
+}
+```
+
+See [Tracing and metrics](../monitoring/metrics.md).
+
+## Stream operators
+
+`StreamProcessing.Operators`: `BatchByCountOrTime`, `SelectParallel`, `RateLimit`. See
+[Stream operators](../streaming/operators.md).
+
+## Other public types
+
+- **Behavior classes.** Every built-in behavior is a public class (`RetryBehavior<,>`, `TimeoutBehavior<,>`,
+  `StreamingRetryBehavior<,>`, …) in its feature's `Behaviors` or `Behaviors.Streaming` namespace. They are normally
+  registered through the `AddXxx` methods, but can be constructed directly, for example in a unit test.
+- **`Mediator`** (`RequestHandling.Implementation`) with the delegates `ServiceFactory` and
+  `ServiceFactoryCollection`: the `IMediator` implementation. `AddFSMediator` wires it to the container.
+- **`CircuitBreakerState`** and **`StreamingCircuitBreakerState`**: the state machines behind the circuit breakers.
+  Public, but an implementation detail; read circuit state through `IMediatorHealthReporter`.
+- **`StreamProcessingMetrics`**, **`StreamingOperationMetrics`** (`StreamHandling.Models`): data holders used by the
+  streaming logging and circuit breaker behaviors.
+- `StreamingOperationException.SuccessfulItemCount`: items the throwing behavior passed to the consumer before the
+  failure. Equal to `StreamPosition` for the circuit breaker and logging behaviors; for streaming retry it counts the
+  items delivered over all attempts, while `StreamPosition` is the position reached by the last attempt.
+
+## Exceptions
+
+| Exception | Namespace | Members |
+|---|---|---|
+| `HandlerNotFoundException` | `RequestHandling.Exceptions` | `HandlerType` |
+| `ValidationException` | `Validation.Exceptions` | `Failures`, `FailuresByProperty` |
+| `MediatorTimeoutException : TimeoutException` | `Timeout.Exceptions` | `RequestType`, `ConfiguredTimeout` |
+| `CircuitBreakerOpenException` | `CircuitBreaker.Exceptions` | `RequestType` |
+| `StreamingOperationException` | `StreamHandling.Exceptions` | `StreamPosition`, `FailureTime`, `SuccessfulItemCount` |
+
+When each is thrown: [Troubleshooting](../monitoring/troubleshooting.md#exceptions-thrown-by-fsmediator).

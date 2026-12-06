@@ -1,6 +1,6 @@
-using System.Runtime;
+using FS.Mediator.Internal;
 using System.Runtime.CompilerServices;
-using System.Threading.Channels;
+using FS.Mediator.Features.ResourceManagement.Core;
 using FS.Mediator.Features.ResourceManagement.Models;
 using FS.Mediator.Features.ResourceManagement.Models.Enums;
 using FS.Mediator.Features.ResourceManagement.Models.Options;
@@ -30,17 +30,28 @@ namespace FS.Mediator.Features.ResourceManagement.Behaviors.Streaming;
 /// 
 /// The behavior uses the channel pattern to ensure resource management logic
 /// is completely separated from the yielding operations, maintaining stream performance.
+/// The channel holds a single item, so the upstream is read at the consumer's pace and this behavior never buffers
+/// the stream itself; the item rate in its periodic checks is therefore end-to-end.
 /// </summary>
 /// <typeparam name="TRequest">The type of streaming request</typeparam>
 /// <typeparam name="TResponse">The type of each item in the stream</typeparam>
 public class StreamingResourceManagementBehavior<TRequest, TResponse>(
     ILogger<StreamingResourceManagementBehavior<TRequest, TResponse>> logger,
-    ResourceManagementOptions options) : IStreamPipelineBehavior<TRequest, TResponse>
+    StreamingResourceManagementOptions options,
+    TimeProvider? timeProvider = null,
+    IGarbageCollector? garbageCollector = null) : IStreamPipelineBehavior<TRequest, TResponse>
     where TRequest : IStreamRequest<TResponse>
 {
     private readonly ILogger<StreamingResourceManagementBehavior<TRequest, TResponse>> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-    private readonly ResourceManagementOptions _options = options ?? throw new ArgumentNullException(nameof(options));
+    private readonly StreamingResourceManagementOptions _options = OptionGuard.Validated(options, static o => o.Validate());
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+    private readonly IGarbageCollector _gc = garbageCollector ?? SystemGarbageCollector.Instance;
 
+    private DateTime UtcNow => _timeProvider.GetUtcNow().UtcDateTime;
+
+    private Task DelayAsync(int milliseconds) => Task.Delay(TimeSpan.FromMilliseconds(milliseconds), _timeProvider);
+
+    /// <inheritdoc />
     public async IAsyncEnumerable<TResponse> HandleAsync(
         TRequest request, 
         StreamRequestHandlerDelegate<TResponse> next,
@@ -54,32 +65,37 @@ public class StreamingResourceManagementBehavior<TRequest, TResponse>(
         {
             SessionId = sessionId,
             RequestType = typeof(TRequest),
-            StartTime = DateTime.UtcNow,
-            StartMemoryUsage = GC.GetTotalMemory(false),
-            LastResourceCheck = DateTime.UtcNow
+            StartTime = UtcNow,
+            StartMemoryUsage = _gc.GetTotalMemory(false)
         };
+        session.LastResourceCheck = session.StartTime;
         
         _logger.LogInformation("Starting streaming resource management for {RequestName} with session {SessionId}. Initial memory: {MemoryMB}MB",
             requestName, sessionId, session.StartMemoryUsage / 1_000_000);
         
         // Create channel for separating resource management from yielding
-        var channel = Channel.CreateUnbounded<TResponse>();
+        var channel = HandoffChannel.Create<TResponse>();
         var reader = channel.Reader;
         var writer = channel.Writer;
 
-        // Resource management task runs in background with full error handling capability
+        // Stops the producer when the consumer stops enumerating early (break / dispose); otherwise the
+        // background task would stay blocked on the full channel, holding the upstream stream open.
+        using var producerCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var producerToken = producerCts.Token;
+
+        // Resource management taskruns in background with full error handling capability
         var resourceManagementTask = Task.Run(async () =>
         {
             try
             {
                 // Process the stream while continuously managing resources
-                await foreach (var item in next(cancellationToken))
+                await foreach (var item in next(producerToken))
                 {
                     // Increment item counter for tracking throughput
                     session.ItemsProcessed++;
                     
                     // Perform periodic resource checks - this is the heart of streaming resource management
-                    var now = DateTime.UtcNow;
+                    var now = UtcNow;
                     if ((now - session.LastResourceCheck).TotalSeconds >= _options.MonitoringIntervalSeconds)
                     {
                         await PerformPeriodicResourceCheckAsync(session);
@@ -93,14 +109,14 @@ public class StreamingResourceManagementBehavior<TRequest, TResponse>(
                     }
                     
                     // Write item to channel for consumption
-                    await writer.WriteAsync(item, cancellationToken).ConfigureAwait(false);
+                    await writer.WriteAsync(item, producerToken).ConfigureAwait(false);
                 }
                 
                 // Stream completed successfully - perform final resource assessment
                 await PerformFinalResourceAssessmentAsync(session);
                 
                 _logger.LogInformation("Streaming resource management completed for session {SessionId}. Items processed: {ItemCount}, Final memory: {MemoryMB}MB",
-                    session.SessionId, session.ItemsProcessed, GC.GetTotalMemory(false) / 1_000_000);
+                    session.SessionId, session.ItemsProcessed, _gc.GetTotalMemory(false) / 1_000_000);
             }
             catch (OperationCanceledException)
             {
@@ -115,9 +131,9 @@ public class StreamingResourceManagementBehavior<TRequest, TResponse>(
                 // Stream failed - check if resource pressure contributed to the failure
                 await PerformResourceCleanupAsync(session, "Stream failed");
                 
-                var currentMemory = GC.GetTotalMemory(false);
+                var currentMemory = _gc.GetTotalMemory(false);
                 var memoryGrowth = currentMemory - session.StartMemoryUsage;
-                
+
                 _logger.LogError(ex, "Streaming resource management detected stream failure for session {SessionId}. " +
                                     "Items processed: {ItemCount}, Memory growth: {MemoryGrowthMB}MB. " +
                                     "Resource pressure may have contributed to failure",
@@ -130,17 +146,25 @@ public class StreamingResourceManagementBehavior<TRequest, TResponse>(
                 // Always close the channel to signal completion
                 writer.Complete();
             }
-        }, cancellationToken);
+        }, producerToken);
 
-        // Yield items from channel - this is completely safe and has no error handling
-        // All resource management happens in the background task
-        await foreach (var item in reader.ReadAllAsync(cancellationToken))
+        try
         {
-            yield return item; // ← Safe yielding with comprehensive resource management in background
-        }
+            // Yield items from channel - this is completely safe and has no error handling
+            // All resource management happens in the background task
+            await foreach (var item in reader.ReadAllAsync(cancellationToken))
+            {
+                yield return item; // ← Safe yielding with comprehensive resource management in background
+            }
 
-        // Ensure resource management task completed and handle any errors
-        await resourceManagementTask;
+            // Ensure resource management task completed and handle any errors
+            await resourceManagementTask;
+        }
+        finally
+        {
+            // No-op when the stream completed; stops the producer when the consumer left early
+            producerCts.Cancel();
+        }
     }
     
     /// <summary>
@@ -155,9 +179,9 @@ public class StreamingResourceManagementBehavior<TRequest, TResponse>(
     /// </summary>
     private async Task PerformPeriodicResourceCheckAsync(StreamingResourceSession session)
     {
-        var currentMemory = GC.GetTotalMemory(false);
+        var currentMemory = _gc.GetTotalMemory(false);
         var memoryGrowth = currentMemory - session.StartMemoryUsage;
-        var timeElapsed = DateTime.UtcNow - session.StartTime;
+        var timeElapsed = UtcNow - session.StartTime;
         var memoryGrowthRate = timeElapsed.TotalSeconds > 0 ? memoryGrowth / timeElapsed.TotalSeconds : 0;
         var itemsPerSecond = timeElapsed.TotalSeconds > 0 ? session.ItemsProcessed / timeElapsed.TotalSeconds : 0;
         
@@ -191,8 +215,11 @@ public class StreamingResourceManagementBehavior<TRequest, TResponse>(
     /// </summary>
     private async Task CheckMemoryPressureAsync(StreamingResourceSession session)
     {
-        var currentMemory = GC.GetTotalMemory(false);
-        
+        var currentMemory = _gc.GetTotalMemory(false);
+
+        // Keep the session current so pressure handling (context, reclaimed memory) sees this reading
+        session.CurrentMemoryUsage = currentMemory;
+
         // Check absolute memory threshold
         if (currentMemory > _options.MaxMemoryThresholdBytes)
         {
@@ -211,10 +238,11 @@ public class StreamingResourceManagementBehavior<TRequest, TResponse>(
         // Check growth rate if we have enough data points
         if (session.ItemsProcessed > 100) // Only check after processing some items
         {
-            var timeElapsed = DateTime.UtcNow - session.StartTime;
-            var currentGrowthRate = timeElapsed.TotalSeconds > 0 ? 
+            var timeElapsed = UtcNow - session.StartTime;
+            var currentGrowthRate = timeElapsed.TotalSeconds > 0 ?
                 (currentMemory - session.StartMemoryUsage) / timeElapsed.TotalSeconds : 0;
-            
+            session.MemoryGrowthRate = currentGrowthRate;
+
             if (currentGrowthRate > _options.MemoryGrowthRateThresholdBytesPerSecond)
             {
                 _logger.LogWarning("High memory growth rate detected in streaming session {SessionId}: " +
@@ -257,7 +285,7 @@ public class StreamingResourceManagementBehavior<TRequest, TResponse>(
         if (session.LastGcCount.HasValue)
         {
             var gcIncrease = currentGcCount - session.LastGcCount.Value;
-            var timeWindow = DateTime.UtcNow - session.LastGcCheckTime;
+            var timeWindow = UtcNow - session.LastGcCheckTime;
             
             if (timeWindow.TotalMinutes >= 1 && gcIncrease > 10) // More than 10 GCs per minute
             {
@@ -270,7 +298,7 @@ public class StreamingResourceManagementBehavior<TRequest, TResponse>(
         }
         
         session.LastGcCount = currentGcCount;
-        session.LastGcCheckTime = DateTime.UtcNow;
+        session.LastGcCheckTime = UtcNow;
         
         await Task.CompletedTask;
     }
@@ -282,21 +310,21 @@ public class StreamingResourceManagementBehavior<TRequest, TResponse>(
     /// </summary>
     private async Task HandleStreamingResourcePressureAsync(StreamingResourceSession session)
     {
-        var pressureContext = new ResourcePressureContext
+        var pressureContext = new ResourcePressureContext(_timeProvider)
         {
             CurrentMemoryUsage = session.CurrentMemoryUsage,
             BaselineMemoryUsage = session.StartMemoryUsage,
             MemoryGrowthRate = session.MemoryGrowthRate,
             GarbageCollectionCount = GetTotalGcCount(),
-            CurrentRequestType = session.RequestType,
-            PressureDetectedAt = DateTime.UtcNow
+            CurrentRequestType = session.RequestType
         };
+        var streamDuration = pressureContext.PressureDetectedAt - session.StartTime;
         
         // Add streaming-specific context
         pressureContext.Properties["SessionId"] = session.SessionId;
         pressureContext.Properties["ItemsProcessed"] = session.ItemsProcessed;
-        pressureContext.Properties["StreamDuration"] = DateTime.UtcNow - session.StartTime;
-        pressureContext.Properties["ItemsPerSecond"] = session.ItemsProcessed / (DateTime.UtcNow - session.StartTime).TotalSeconds;
+        pressureContext.Properties["StreamDuration"] = streamDuration;
+        pressureContext.Properties["ItemsPerSecond"] = session.ItemsProcessed / streamDuration.TotalSeconds;
         
         _logger.LogInformation("Applying streaming resource management for session {SessionId} using {Strategy} strategy",
             session.SessionId, _options.CleanupStrategy);
@@ -332,9 +360,9 @@ public class StreamingResourceManagementBehavior<TRequest, TResponse>(
         }
         
         // Measure cleanup effectiveness
-        await Task.Delay(200); // Give cleanup time to take effect
-        
-        var memoryAfterCleanup = GC.GetTotalMemory(false);
+        await DelayAsync(200); // Give cleanup time to take effect
+
+        var memoryAfterCleanup = _gc.GetTotalMemory(false);
         var memoryReclaimed = session.CurrentMemoryUsage - memoryAfterCleanup;
         session.CurrentMemoryUsage = memoryAfterCleanup;
         
@@ -352,12 +380,12 @@ public class StreamingResourceManagementBehavior<TRequest, TResponse>(
         if (_options.AutoTriggerGarbageCollection)
         {
             // Only collect generation 0 to minimize disruption to the stream
-            GC.Collect(0, GCCollectionMode.Optimized);
-            await Task.Delay(25); // Minimal delay for streaming
+            _gc.Collect(0, GCCollectionMode.Optimized);
+            await DelayAsync(25); // Minimal delay for streaming
         }
-        
+
         // Clear any finalizable objects without forcing full GC
-        GC.WaitForPendingFinalizers();
+        _gc.WaitForPendingFinalizers();
         
         _logger.LogDebug("Conservative streaming cleanup applied for session {SessionId} - minimal GC impact", session.SessionId);
     }
@@ -373,14 +401,14 @@ public class StreamingResourceManagementBehavior<TRequest, TResponse>(
         if (_options.AutoTriggerGarbageCollection)
         {
             // Collect generations 0 and 1, which are typically faster
-            GC.Collect(1, GCCollectionMode.Optimized);
-            await Task.Delay(50);
-            
+            _gc.Collect(1, GCCollectionMode.Optimized);
+            await DelayAsync(50);
+
             // Consider compacting LOH if configured and we've been running for a while
-            var streamDuration = DateTime.UtcNow - session.StartTime;
+            var streamDuration = UtcNow - session.StartTime;
             if (_options.ForceFullGarbageCollection && streamDuration.TotalMinutes > 10)
             {
-                GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+                _gc.RequestLargeObjectHeapCompaction();
             }
         }
         
@@ -399,11 +427,11 @@ public class StreamingResourceManagementBehavior<TRequest, TResponse>(
         if (_options.AutoTriggerGarbageCollection)
         {
             // Full GC across all generations - this will cause a longer pause
-            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, true);
-            GC.WaitForPendingFinalizers();
-            GC.Collect(); // Second pass to clean up objects freed by finalizers
-            
-            await Task.Delay(100); // Allow time for aggressive cleanup
+            _gc.Collect(_gc.MaxGeneration, GCCollectionMode.Forced, true);
+            _gc.WaitForPendingFinalizers();
+            _gc.Collect(); // Second pass to clean up objects freed by finalizers
+
+            await DelayAsync(100); // Allow time for aggressive cleanup
         }
         
         _logger.LogWarning("Aggressive streaming cleanup applied for session {SessionId} - full GC forced. " +
@@ -416,9 +444,9 @@ public class StreamingResourceManagementBehavior<TRequest, TResponse>(
     /// </summary>
     private async Task PerformFinalResourceAssessmentAsync(StreamingResourceSession session)
     {
-        var finalMemory = GC.GetTotalMemory(false);
+        var finalMemory = _gc.GetTotalMemory(false);
         var totalMemoryGrowth = finalMemory - session.StartMemoryUsage;
-        var totalDuration = DateTime.UtcNow - session.StartTime;
+        var totalDuration = UtcNow - session.StartTime;
         var averageItemsPerSecond = totalDuration.TotalSeconds > 0 ? session.ItemsProcessed / totalDuration.TotalSeconds : 0;
         var averageMemoryPerItem = session.ItemsProcessed > 0 ? totalMemoryGrowth / session.ItemsProcessed : 0;
         
@@ -467,11 +495,15 @@ public class StreamingResourceManagementBehavior<TRequest, TResponse>(
             score -= Math.Min(25, (memoryGrowthMB - 100) / 10); // Up to 25 point penalty
         }
         
-        // Penalize low throughput (less than 1 item per second)
-        var itemsPerSecond = totalDuration.TotalSeconds > 0 ? session.ItemsProcessed / totalDuration.TotalSeconds : 0;
-        if (itemsPerSecond < 1.0)
+        // Penalize low throughput (less than 1 item per second). A stream that finished in no measurable time has no
+        // meaningful throughput: it was as fast as it gets, so it must not be scored as if it produced 0 items/s.
+        if (totalDuration.TotalSeconds > 0)
         {
-            score -= Math.Min(20, (1.0 - itemsPerSecond) * 20); // Up to 20 point penalty
+            var itemsPerSecond = session.ItemsProcessed / totalDuration.TotalSeconds;
+            if (itemsPerSecond < 1.0)
+            {
+                score -= Math.Min(20, (1.0 - itemsPerSecond) * 20); // Up to 20 point penalty
+            }
         }
         
         return Math.Max(0, score); // Ensure score doesn't go below 0
@@ -488,8 +520,8 @@ public class StreamingResourceManagementBehavior<TRequest, TResponse>(
         // Apply conservative cleanup to free any accumulated resources
         if (_options.AutoTriggerGarbageCollection)
         {
-            GC.Collect(0);
-            await Task.Delay(50);
+            _gc.Collect(0);
+            await DelayAsync(50);
         }
         
         await Task.CompletedTask;
@@ -507,18 +539,18 @@ public class StreamingResourceManagementBehavior<TRequest, TResponse>(
             {
                 ItemsProcessed = session.ItemsProcessed,
                 MemoryPerItem = session.ItemsProcessed > 0 ? session.TotalMemoryGrowth / session.ItemsProcessed : 0,
-                ItemsPerSecond = (DateTime.UtcNow - session.StartTime).TotalSeconds > 0 ? 
-                    session.ItemsProcessed / (DateTime.UtcNow - session.StartTime).TotalSeconds : 0,
-                StreamDurationMinutes = (DateTime.UtcNow - session.StartTime).TotalMinutes
+                ItemsPerSecond = (UtcNow - session.StartTime).TotalSeconds > 0 ?
+                    session.ItemsProcessed / (UtcNow - session.StartTime).TotalSeconds : 0,
+                StreamDurationMinutes = (UtcNow - session.StartTime).TotalMinutes
             },
             StandardMemoryMetrics = new
             {
-                CurrentMemoryMB = GC.GetTotalMemory(false) / 1_000_000,
+                CurrentMemoryMB = _gc.GetTotalMemory(false) / 1_000_000,
                 MemoryGrowthMB = session.TotalMemoryGrowth / 1_000_000,
                 MemoryGrowthRateMBPerSec = session.MemoryGrowthRate / 1_000_000,
-                Gen0Collections = GC.CollectionCount(0),
-                Gen1Collections = GC.CollectionCount(1),
-                Gen2Collections = GC.CollectionCount(2),
+                Gen0Collections = _gc.CollectionCount(0),
+                Gen1Collections = _gc.CollectionCount(1),
+                Gen2Collections = _gc.CollectionCount(2),
                 WorkingSetMB = Environment.WorkingSet / 1_000_000
             },
             CustomMetrics = session.CustomMetrics
@@ -532,9 +564,9 @@ public class StreamingResourceManagementBehavior<TRequest, TResponse>(
     /// <summary>
     /// Gets the total garbage collection count across all generations.
     /// </summary>
-    private static int GetTotalGcCount()
+    private int GetTotalGcCount()
     {
-        return GC.CollectionCount(0) + GC.CollectionCount(1) + GC.CollectionCount(2);
+        return _gc.CollectionCount(0) + _gc.CollectionCount(1) + _gc.CollectionCount(2);
     }
 }
 

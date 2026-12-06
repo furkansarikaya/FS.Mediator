@@ -11,6 +11,7 @@ namespace FS.Mediator.Features.HealthChecking.Services;
 /// </summary>
 public class LoggingHealthReporter(ILogger<LoggingHealthReporter> logger) : IStreamHealthReporter
 {
+    /// <inheritdoc />
     public Task ReportHealthAsync(StreamHealthMetrics metrics, CancellationToken cancellationToken = default)
     {
         // Create a comprehensive health report
@@ -52,6 +53,7 @@ public class LoggingHealthReporter(ILogger<LoggingHealthReporter> logger) : IStr
         return Task.CompletedTask;
     }
     
+    /// <inheritdoc />
     public Task ReportCriticalIssueAsync(StreamHealthMetrics metrics, HealthWarning warning, CancellationToken cancellationToken = default)
     {
         logger.LogCritical("Critical stream issue detected - Type: {WarningType}, Message: {Message}, Stream: {CorrelationId}, Details: {Details}",

@@ -1,221 +1,101 @@
-# Exception Handling Guide
+# Exception handling
 
-## Overview
+The exception handling behavior catches whatever the inner pipeline throws and offers it to an
+`IExceptionHandler<TRequest, TResponse, TException>`. The handler can supply a recovery response; otherwise the
+exception continues to the caller.
 
-```mermaid
-flowchart TD
-    A[Request] --> B[Handler]
-    B -->|Exception| C[ExceptionHandlingBehavior]
-    C --> D{Matching Handler?}
-    D -->|Yes| E[IExceptionHandler]
-    D -->|No| F{RethrowUnhandled?}
-    E --> G[SetResponse / Rethrow]
-    F -->|Yes| H[Rethrow Original]
-    F -->|No| I[Default Response]
-```
-
-FS.Mediator provides structured exception handling through `IExceptionHandler<TRequest, TResponse, TException>`. Instead of scattering try/catch blocks across your handlers, you define centralized exception handlers that the pipeline invokes automatically when a matching exception type is thrown.
-
-## The IExceptionHandler Interface
+## Write a handler
 
 ```csharp
-public interface IExceptionHandler<in TRequest, TResponse, in TException>
-    where TRequest : notnull
-    where TException : Exception
+using FS.Mediator.Features.ExceptionHandling.Core;
+using FS.Mediator.Features.ExceptionHandling.Models;
+
+public class UserNotFoundHandler : IExceptionHandler<GetUser, User, UserNotFoundException>
 {
-    Task HandleAsync(
-        TRequest request,
-        TException exception,
-        ExceptionHandlingContext<TResponse> context,
-        CancellationToken ct);
-}
-```
-
-**Key Features**:
-- Strongly typed to a specific request, response, and exception type
-- Receives the original request for contextual handling
-- Uses `ExceptionHandlingContext<TResponse>` to control the outcome
-
-## ExceptionHandlingContext and SetResponse()
-
-The `ExceptionHandlingContext<TResponse>` object is how you tell the pipeline what to do after catching an exception:
-
-```csharp
-public class ExceptionHandlingContext<TResponse>
-{
-    public bool IsHandled { get; }
-    public TResponse? Response { get; }
-
-    public void SetResponse(TResponse response);
-    public void SetHandled();
-}
-```
-
-| Method | Behavior |
-|--------|----------|
-| `SetResponse(response)` | Marks the exception as handled and returns the given response to the caller |
-| `SetHandled()` | Marks the exception as handled with a `default(TResponse)` response |
-| *(neither called)* | The exception is treated as unhandled and follows `RethrowUnhandled` rules |
-
-### Example: Returning a Fallback Response
-
-```csharp
-public class NotFoundExceptionHandler
-    : IExceptionHandler<GetUserQuery, UserDto, UserNotFoundException>
-{
-    private readonly ILogger<NotFoundExceptionHandler> _logger;
-
-    public NotFoundExceptionHandler(ILogger<NotFoundExceptionHandler> logger)
+    public Task HandleAsync(ExceptionHandlingContext<GetUser, User> context, UserNotFoundException exception,
+        CancellationToken cancellationToken = default)
     {
-        _logger = logger;
-    }
-
-    public Task HandleAsync(
-        GetUserQuery request,
-        UserNotFoundException exception,
-        ExceptionHandlingContext<UserDto> context,
-        CancellationToken ct)
-    {
-        _logger.LogWarning("User {UserId} not found, returning empty result", request.UserId);
-
-        context.SetResponse(UserDto.Empty);
+        context.SetResponse(new User(exception.Id, "(unknown)", ""));   // SendAsync returns this instead of throwing
         return Task.CompletedTask;
     }
 }
 ```
 
-### Example: Wrapping Into a Result Object
+`ExceptionHandlingContext<TRequest, TResponse>` exposes `Request`, `Exception`, `Response`, `IsHandled` and
+`SetResponse(response)`. Calling `SetResponse` is what marks the exception as handled. A handler that returns without
+calling it (for example one that only records the failure) leaves the exception unhandled, and it is rethrown.
+
+## Register
 
 ```csharp
-public class GenericErrorHandler<TRequest>
-    : IExceptionHandler<TRequest, OperationResult, Exception>
-    where TRequest : notnull
-{
-    public Task HandleAsync(
-        TRequest request,
-        Exception exception,
-        ExceptionHandlingContext<OperationResult> context,
-        CancellationToken ct)
+services
+    .AddFSMediator(typeof(Program).Assembly)   // finds every IExceptionHandler<,,> in the assembly (scoped)
+    .AddExceptionHandlingBehavior(o =>
     {
-        context.SetResponse(OperationResult.Failure(exception.Message));
-        return Task.CompletedTask;
-    }
-}
-```
-
-## ExceptionHandlingOptions
-
-Configure global exception handling behavior when adding the behavior to the pipeline:
-
-```csharp
-builder.Services
-    .AddFSMediator()
-    .AddExceptionHandlingBehavior(options =>
-    {
-        options.RethrowUnhandled = true;
-        options.LogHandled = true;
-        options.LogLevel = LogLevel.Warning;
-        options.IncludeRequestInLog = false;
+        o.RethrowUnhandledExceptions = true;   // default
+        o.LogHandledExceptions = true;         // default
+        o.LogUnhandledExceptions = true;       // default
     });
 ```
 
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| `RethrowUnhandled` | `bool` | `true` | When `true`, exceptions without a matching handler are rethrown. When `false`, a `default(TResponse)` is returned. |
-| `LogHandled` | `bool` | `true` | Logs handled exceptions at the configured level |
-| `LogLevel` | `LogLevel` | `Warning` | The log level used when `LogHandled` is enabled |
-| `IncludeRequestInLog` | `bool` | `false` | Includes the serialized request object in log messages (useful for debugging, disable in production for PII concerns) |
+| Option | Default | Effect |
+|---|---|---|
+| `RethrowUnhandledExceptions` | `true` | When `false`, an unhandled exception is swallowed and `SendAsync` returns `default(TResponse)` (`null` for reference types). Leave it `true` unless every caller copes with that. |
+| `LogHandledExceptions` | `true` | Logs a warning when a handler supplied a response |
+| `LogUnhandledExceptions` | `true` | Logs an error when no handler supplied a response |
 
-## Registration and Type Hierarchy Resolution
+## How a handler is chosen
 
-### Auto-Scan Registration
+The behavior walks the exception's type hierarchy from the thrown type up to `Exception` and asks the container for
+`IExceptionHandler<TRequest, TResponse, T>` at each level. The **first** level that has a handler wins and only that
+one handler is invoked; the walk does not continue to base types, even if the handler did not call `SetResponse`.
 
-```csharp
-builder.Services.AddFSMediator(typeof(Program).Assembly);
-builder.Services
-    .AddFSMediator()
-    .AddExceptionHandlingBehavior();
-```
+- A handler for `IOException` handles a thrown `FileNotFoundException` unless a `FileNotFoundException` handler
+  exists.
+- A handler for `Exception` is a catch-all for that request type.
+- Handlers are matched on the exact `TRequest` and `TResponse`. There is no handler "for all requests"; for that,
+  write a [custom behavior](custom-behaviors.md).
+- If several handlers are registered for the same request, response and exception type, the one registered last is
+  used.
 
-All classes implementing `IExceptionHandler<,,>` in the scanned assemblies are registered automatically.
+Exceptions thrown by handlers, behaviors and interceptors reach the exception handlers as thrown; they are not
+wrapped in `TargetInvocationException`.
 
-### Manual Registration
+## Where to place it
 
-```csharp
-builder.Services.AddScoped<
-    IExceptionHandler<GetUserQuery, UserDto, UserNotFoundException>,
-    NotFoundExceptionHandler>();
-```
+Register it first (outermost) to handle everything the pipeline can throw, including `ValidationException`,
+`MediatorTimeoutException` and `CircuitBreakerOpenException`. Registered inside retry, a recovery response makes the
+attempt look successful and nothing is retried.
 
-### Type Hierarchy Resolution
-
-When an exception is thrown, the pipeline resolves handlers by walking up the exception type hierarchy. The most specific handler wins:
-
-```mermaid
-flowchart TD
-    A[SqlTimeoutException thrown] --> B{Handler for SqlTimeoutException?}
-    B -->|Yes| C[Use it]
-    B -->|No| D{Handler for SqlException?}
-    D -->|Yes| E[Use it]
-    D -->|No| F{Handler for Exception?}
-    F -->|Yes| G[Use it]
-    F -->|No| H[Unhandled path]
-```
+## Streaming
 
 ```csharp
-// Most specific - handles only SqlTimeoutException
-public class SqlTimeoutHandler
-    : IExceptionHandler<SaveOrderCommand, OrderResult, SqlTimeoutException> { ... }
-
-// Less specific - handles any SqlException not caught above
-public class SqlErrorHandler
-    : IExceptionHandler<SaveOrderCommand, OrderResult, SqlException> { ... }
-
-// Least specific - catches anything remaining
-public class FallbackHandler
-    : IExceptionHandler<SaveOrderCommand, OrderResult, Exception> { ... }
+services.AddStreamingExceptionHandlingBehavior(o => o.RethrowUnhandledExceptions = true);
 ```
 
-## Streaming Exception Handling
+`StreamingExceptionHandlingOptions` derives from `ExceptionHandlingOptions` and has the same three options; request
+and streaming variants are configured independently.
 
-For streaming requests, exception handling wraps the entire stream enumeration. Exceptions thrown while yielding items are caught and routed through the same handler resolution:
+A stream cannot be replaced by a single recovery value, so the streaming variant works differently:
 
-```mermaid
-flowchart LR
-    A[Stream Item] --> B{Exception?}
-    B -->|No| C[Yield Item]
-    B -->|Yes| D[ExceptionHandler]
-    D -->|Handled| E[Stream Ends Gracefully]
-    D -->|Unhandled| F[Stream Faults]
-```
+- Items produced before the failure are delivered to the consumer first.
+- The handler interface is `IExceptionHandler<TRequest, object, TException>`: the response type argument is
+  `object`, whatever the stream's item type.
+- If the handler calls `SetResponse`, the exception is considered handled and **the stream ends normally** after the
+  delivered items. The value passed to `SetResponse` is ignored.
+- If no handler handles it, the exception is rethrown after the delivered items, unless
+  `RethrowUnhandledExceptions` is `false`, in which case the stream also ends normally.
 
 ```csharp
-public class StreamTimeoutHandler
-    : IExceptionHandler<SearchProductsQuery, IAsyncEnumerable<ProductDto>, TimeoutException>
+public class ExportFailedHandler : IExceptionHandler<ExportUsers, object, IOException>
 {
-    public Task HandleAsync(
-        SearchProductsQuery request,
-        TimeoutException exception,
-        ExceptionHandlingContext<IAsyncEnumerable<ProductDto>> context,
-        CancellationToken ct)
+    public Task HandleAsync(ExceptionHandlingContext<ExportUsers, object> context, IOException exception,
+        CancellationToken cancellationToken = default)
     {
-        // Return an empty stream instead of faulting
-        context.SetResponse(AsyncEnumerable.Empty<ProductDto>());
+        context.SetResponse(Unit.Value);   // handled: the stream ends without throwing
         return Task.CompletedTask;
     }
 }
 ```
 
-## Best Practices
-
-1. **Prefer specific exception types** over catching `Exception` -- keep fallback handlers minimal
-2. **Use SetResponse()** when you can provide a meaningful fallback to the caller
-3. **Enable LogHandled** in production so handled exceptions remain visible in observability tools
-4. **Disable IncludeRequestInLog** in production to avoid leaking PII into logs
-5. **Combine with validation** -- validation failures should be caught by validation, not exception handlers
-
-## Related Documentation
-- [Core Interfaces](../api-reference/core-interfaces.md)
-- [Validation Guide](validation.md)
-- [Behavior Configuration](behaviors.md)
-- [Streaming Guide](../streaming/overview.md)
+A consumer cannot tell a handled failure from a complete stream. Use this only where a partial result is acceptable.

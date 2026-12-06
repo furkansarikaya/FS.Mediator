@@ -1,8 +1,11 @@
+using FS.Mediator.Internal;
 using System.Collections.Concurrent;
 using FS.Mediator.Features.CircuitBreaker.Exceptions;
 using FS.Mediator.Features.CircuitBreaker.Models.Enums;
 using FS.Mediator.Features.CircuitBreaker.Models.Options;
+using FS.Mediator.Features.HealthReporting.Models;
 using FS.Mediator.Features.RequestHandling.Core;
+using FS.Mediator.Features.Telemetry;
 using Microsoft.Extensions.Logging;
 
 namespace FS.Mediator.Features.CircuitBreaker.Behaviors;
@@ -21,15 +24,20 @@ namespace FS.Mediator.Features.CircuitBreaker.Behaviors;
 /// <typeparam name="TResponse">The type of response returned by the request.</typeparam>
 public class CircuitBreakerBehavior<TRequest, TResponse>(
     ILogger<CircuitBreakerBehavior<TRequest, TResponse>> logger,
-    CircuitBreakerOptions options) : IPipelineBehavior<TRequest, TResponse>
+    CircuitBreakerOptions options,
+    TimeProvider? timeProvider = null) : IPipelineBehavior<TRequest, TResponse>
     where TRequest : IRequest<TResponse>
 {
     private readonly ILogger<CircuitBreakerBehavior<TRequest, TResponse>> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-    private readonly CircuitBreakerOptions _options = options ?? throw new ArgumentNullException(nameof(options));
+    private readonly CircuitBreakerOptions _options = OptionGuard.Validated(options, static o => o.Validate());
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     
     // Static concurrent dictionary to maintain circuit breaker state per request type
-    // This ensures that different request types have independent circuit breakers
-    private static readonly ConcurrentDictionary<Type, CircuitBreakerState> CircuitStates = new();
+    // This ensures that different request types have independent circuit breakers.
+    // Registered so health reporting can read every circuit.
+    private static readonly ConcurrentDictionary<Type, CircuitBreakerState> CircuitStates =
+        CircuitBreakerRegistry.Track<CircuitBreakerState>(
+            typeof(CircuitBreakerBehavior<TRequest, TResponse>), CircuitBreakerKind.Request, static state => state.GetSnapshot());
 
     /// <inheritdoc />
     public async Task<TResponse> HandleAsync(TRequest request, RequestHandlerDelegate<TResponse> next, CancellationToken cancellationToken = default)
@@ -38,11 +46,15 @@ public class CircuitBreakerBehavior<TRequest, TResponse>(
         var requestName = requestType.Name;
         
         // Get or create circuit breaker state for this request type
-        var circuitState = CircuitStates.GetOrAdd(requestType, _ => new CircuitBreakerState(_options));
+        var circuitState = CircuitStates.GetOrAdd(requestType, _ => new CircuitBreakerState(_options, _timeProvider)
+        {
+            TelemetryRequestType = TelemetryNames<TRequest>.TypeName
+        });
         
         // Check if the circuit breaker allows this request
         if (!circuitState.ShouldAllowRequest())
         {
+            MediatorInstrumentation.RecordRejection(TelemetryNames<TRequest>.TypeName, MediatorInstrumentation.Send);
             _logger.LogWarning("Circuit breaker is open for {RequestName}. Request rejected to prevent cascade failure", requestName);
             throw new CircuitBreakerOpenException(requestType);
         }
@@ -85,7 +97,8 @@ public class CircuitBreakerBehavior<TRequest, TResponse>(
             }
             else if (currentState == CircuitState.HalfOpen)
             {
-                _logger.LogWarning("Trial request for {RequestName} failed. Circuit breaker opened again: {Exception}", 
+                // Only reachable when the exception does not count as a failure: the circuit stays half-open.
+                _logger.LogWarning("Trial request for {RequestName} failed with an exception that does not count as a failure. Circuit breaker stays half-open: {Exception}",
                     requestName, ex.Message);
             }
             

@@ -1,175 +1,199 @@
-# FS.Mediator Configuration Guide
+# Options reference
 
-## Configuration Overview
+Every option of every behavior, with its default and its validation rule. Option classes live in
+`FS.Mediator.Features.<Feature>.Models.Options`.
 
-FS.Mediator provides flexible configuration options through:
+## How options are validated
 
-```mermaid
-flowchart TD
-    A[Configuration Sources] --> B[Code Configuration]
-    A --> C[AppSettings.json]
-    A --> D[Environment Variables]
-    B --> E[Final Configuration]
-    C --> E
-    D --> E
-```
+Options are checked **when you call the `AddXxx` method**, and again in the behavior's constructor (which matters
+only if you construct a behavior yourself).
 
-## Basic Configuration
-
-### 1. Minimal Setup
+- An invalid number or duration throws `ArgumentOutOfRangeException`. Its `ParamName` is the option's property name
+  and the message says what is allowed.
+- A required delegate set to `null` (`ShouldRetryPredicate`, `ShouldCountAsFailure`) throws `ArgumentNullException`.
+- Nothing is silently corrected or clamped.
 
 ```csharp
-// Program.cs
-var builder = WebApplication.CreateBuilder(args);
-
-builder.Services.AddFSMediator();  // Default configuration
-
-var app = builder.Build();
-app.Run();
+services.AddRetryBehavior(o => o.MaxRetryAttempts = -1);
+// ArgumentOutOfRangeException: Retry MaxRetryAttempts must be zero or greater (0 = no retries).
+// (Parameter 'MaxRetryAttempts')
 ```
 
-### 2. Common Configuration Options
+Because registration normally runs at startup, a bad value stops the application from starting instead of
+misbehaving under load.
 
-```csharp
-builder.Services.AddFSMediator(options => 
-{
-    options.EnableRequestLogging = true;
-    options.DefaultTimeout = TimeSpan.FromSeconds(30);
-    options.EnableDiagnostics = true;
-});
-```
+The "Valid" column below lists the enforced rule; an empty cell means the value is not validated.
 
-## Behavior Configuration
+## Request behaviors
 
-### Built-in Behaviors
+### PerformanceBehaviorOptions — `AddPerformanceBehavior(int warningThresholdMs = 500)`
 
-```mermaid
-flowchart LR
-    Request --> Logging --> Performance --> Retry --> Handler
-    Handler --> Retry --> Performance --> Logging --> Response
-```
+| Option | Type | Default | Valid |
+|---|---|---|---|
+| `WarningThresholdMs` | `int` | 500 | ≥ 0 |
 
-```csharp
-// Configure behaviors with presets
-builder.Services
-    .AddFSMediator()
-    .AddLoggingBehavior()
-    .AddPerformanceBehavior()
-    .AddRetryBehavior(RetryPreset.Database);
-```
+### ExceptionHandlingOptions — `AddExceptionHandlingBehavior`
 
-### Custom Behavior Order
+| Option | Type | Default | Valid |
+|---|---|---|---|
+| `RethrowUnhandledExceptions` | `bool` | `true` | |
+| `LogHandledExceptions` | `bool` | `true` | |
+| `LogUnhandledExceptions` | `bool` | `true` | |
 
-```csharp
-// Custom behavior pipeline
-builder.Services
-    .AddFSMediator()
-    .AddBehavior<CustomBehavior1>()  // First
-    .AddBehavior<CustomBehavior2>()  // Second
-    .AddBehavior<CustomBehavior3>(); // Third
-```
+### TimeoutOptions — `AddTimeoutBehavior`
 
-## Advanced Configuration
+| Option | Type | Default | Valid |
+|---|---|---|---|
+| `DefaultTimeout` | `TimeSpan` | 30 s | ≥ 0 and ≤ `uint.MaxValue - 1` ms (about 49.7 days), or `Timeout.InfiniteTimeSpan` |
 
-### Environment-based Setup
+### RetryPolicyOptions — `AddRetryBehavior`
 
-```csharp
-if (builder.Environment.IsDevelopment())
-{
-    builder.Services.AddFSMediator(devOptions);
-}
-else
-{
-    builder.Services.AddFSMediator(prodOptions);
-}
-```
+| Option | Type | Default | Valid |
+|---|---|---|---|
+| `MaxRetryAttempts` | `int` | 3 | ≥ 0 |
+| `InitialDelay` | `TimeSpan` | 1 s | ≥ 0 |
+| `Strategy` | `RetryStrategy` | `ExponentialBackoff` | |
+| `MaxTotalRetryTime` | `TimeSpan` | 30 s | > 0 |
+| `ShouldRetryPredicate` | `Func<Exception, bool>` | [transient failures](../resilience/retry-patterns.md#which-exceptions-are-retried) | not null |
 
-### Configuration via appsettings.json
+`RetryStrategy`: `FixedDelay`, `ExponentialBackoff`, `ExponentialBackoffWithJitter`.
 
-```json
-{
-  "FSMediator": {
-    "DefaultTimeout": "00:00:30",
-    "EnableDiagnostics": true,
-    "Behaviors": {
-      "Logging": {
-        "LogLevel": "Information"
-      },
-      "Retry": {
-        "MaxAttempts": 3
-      }
-    }
-  }
-}
-```
+### CircuitBreakerOptions — `AddCircuitBreakerBehavior`
 
-## Configuration Reference
+| Option | Type | Default | Valid |
+|---|---|---|---|
+| `FailureThresholdPercentage` | `double` | 50 | > 0 and ≤ 100 |
+| `MinimumThroughput` | `int` | 5 | ≥ 0 |
+| `SamplingDuration` | `TimeSpan` | 60 s | > 0 |
+| `DurationOfBreak` | `TimeSpan` | 30 s | ≥ 0 |
+| `TrialRequestCount` | `int` | 3 | ≥ 1 |
+| `ShouldCountAsFailure` | `Func<Exception, bool>` | every exception | not null |
 
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| DefaultTimeout | TimeSpan | 30s | Default request timeout |
-| EnableRequestLogging | bool | true | Enable automatic request logging |
-| EnableDiagnostics | bool | false | Enable diagnostic endpoints |
-| BehaviorTimeout | TimeSpan | 5s | Maximum behavior execution time |
+### ResourceManagementOptions — `AddResourceManagementBehavior`
 
-## Validation Options
+| Option | Type | Default | Valid |
+|---|---|---|---|
+| `MaxMemoryThresholdBytes` | `long` | 512,000,000 | ≥ 0 |
+| `MemoryGrowthRateThresholdBytesPerSecond` | `long` | 10,000,000 | ≥ 0 |
+| `AutoTriggerGarbageCollection` | `bool` | `false` | |
+| `ForceFullGarbageCollection` | `bool` | `false` | |
+| `MonitoringIntervalSeconds` | `int` | 30 | ≥ 0 |
+| `CleanupStrategy` | `ResourceCleanupStrategy` | `Conservative` | |
+| `CollectDetailedMemoryStats` | `bool` | `false` | |
+| `CustomCleanupAction` | `Action<ResourcePressureContext>?` | `null` | |
 
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| ThrowOnError | bool | true | Throw `ValidationException` when Error-level failures exist |
+`ResourceCleanupStrategy`: `Conservative`, `Balanced`, `Aggressive`.
 
-See the [Validation Guide](../configuration/validation.md) for details.
+## Streaming behaviors
 
-## ExceptionHandlingOptions
+### StreamingLoggingOptions — `AddStreamingLoggingBehavior`
 
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| RethrowUnhandled | bool | true | Rethrow exceptions without a matching handler |
-| LogHandled | bool | true | Log handled exceptions |
-| LogLevel | LogLevel | Warning | Log level for handled exceptions |
-| IncludeRequestInLog | bool | false | Serialize the request into log messages |
+| Option | Type | Default | Valid |
+|---|---|---|---|
+| `LogProgressEveryNItems` | `int` | 1000 | ≥ 0 (0 = off) |
+| `LogProgressEveryNSeconds` | `int` | 30 | ≥ 0 (0 = off) |
 
-See the [Exception Handling Guide](../configuration/exception-handling.md) for details.
+### StreamingPerformanceOptions — `AddStreamingPerformanceBehavior`
 
-## TimeoutOptions
+| Option | Type | Default | Valid |
+|---|---|---|---|
+| `TimeToFirstItemWarningMs` | `int` | 5000 | ≥ 0 |
+| `MinimumThroughputItemsPerSecond` | `double` | 10 | ≥ 0 |
+| `ThroughputCheckIntervalSeconds` | `int` | 30 | ≥ 0 |
+| `TotalDurationWarningMs` | `int` | 300,000 | ≥ 0 |
 
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| DefaultTimeout | TimeSpan | 30s | Timeout applied to all requests unless overridden |
+### StreamingExceptionHandlingOptions — `AddStreamingExceptionHandlingBehavior`
 
-**TimeoutPreset values**: QuickResponse (5s), ExternalApi (15s), Standard (30s), LongRunning (2m), Batch (10m)
+Derives from `ExceptionHandlingOptions`; same options and defaults.
 
-See the [Timeout Guide](../configuration/timeout.md) for details.
+### StreamingTimeoutOptions — `AddStreamingTimeoutBehavior`
 
-## ProcessorOptions
+Derives from `TimeoutOptions`; same option, default and rule.
 
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| IsolatePostProcessorExceptions | bool | false | Log and swallow post-processor exceptions instead of propagating |
+### StreamingRetryOptions — `AddStreamingRetryBehavior`
 
-See the [Pre/Post Processor Guide](../configuration/processors.md) for details.
+| Option | Type | Default | Valid |
+|---|---|---|---|
+| `MaxRetryAttempts` | `int` | 2 | ≥ 0 |
+| `InitialDelay` | `TimeSpan` | 2 s | ≥ 0 |
+| `RetryStrategy` | `RetryStrategy` | `ExponentialBackoff` | |
+| `MaxTotalRetryTime` | `TimeSpan` | 5 min | > 0 |
+| `ShouldRetryPredicate` | `Func<Exception, bool>` | transient failures | not null |
+| `ResumeStrategy` | `StreamingRetryStrategy` | `RestartFromBeginning` | |
 
-## Troubleshooting
+`StreamingRetryStrategy`: `RestartFromBeginning`, `ResumeFromLastPosition`.
 
-### Common Issues
+### StreamingCircuitBreakerOptions — `AddStreamingCircuitBreakerBehavior`
 
-1. **Behaviors not executing**: Verify registration order
-2. **Configuration not applied**: Check environment overrides
-3. **Timeout issues**: Adjust DefaultTimeout value
+| Option | Type | Default | Valid |
+|---|---|---|---|
+| `FailureThresholdPercentage` | `double` | 60 | > 0 and ≤ 100 |
+| `MinimumThroughput` | `int` | 3 | ≥ 0 |
+| `SamplingDuration` | `TimeSpan` | 5 min | > 0 |
+| `DurationOfBreak` | `TimeSpan` | 2 min | ≥ 0 |
+| `TrialRequestCount` | `int` | 2 | ≥ 1 |
+| `PartialSuccessThreshold` | `long` | 0 (off) | ≥ 0 |
+| `ShouldCountAsFailure` | `Func<Exception, bool>` | every exception | not null |
 
-```mermaid
-flowchart TD
-    A[Configuration Issue?] --> B{Check Order}
-    B -->|Yes| C[Verify Behavior Registration]
-    B -->|No| D{Check Values}
-    D --> E[Review appsettings.json]
-    D --> F[Check Environment Variables]
-```
+### BackpressureOptions — `AddStreamingBackpressureBehavior`
 
-## Next Steps
+| Option | Type | Default | Valid |
+|---|---|---|---|
+| `Strategy` | `BackpressureStrategy` | `Buffer` | |
+| `MaxBufferSize` | `int` | 10,000 | ≥ 1 |
+| `HighWaterMarkThreshold` | `double` | 0.8 | ≥ 0 (not NaN) |
+| `LowWaterMarkThreshold` | `double` | 0.5 | ≥ 0 (not NaN) |
+| `MaxThrottleDelayMs` | `int` | 1000 | |
+| `SampleRate` | `int` | 2 | ≥ 1 |
+| `CustomBackpressureTrigger` | `Func<BackpressureMetrics, bool>?` | `null` | |
+| `CustomBackpressureHandler` | `Action<BackpressureContext>?` | `null` | |
+| `CollectDetailedMetrics` | `bool` | `true` | |
+| `PreferNewerItems` | `bool` | `true` | `Drop` only: `true` evicts the oldest buffered item, `false` drops the incoming one |
 
-- [Behavior Configuration](behaviors.md)
-- [Core Interfaces](core-interfaces.md)
-- [Streaming Guide](streaming.md)
-- [Resilience Patterns](../resilience/overview.md)
-- [Monitoring Documentation](../monitoring/)
+`BackpressureStrategy`: `Buffer`, `Drop`, `Throttle`, `Sample`, `Block`.
+
+### StreamingResourceManagementOptions — `AddStreamingResourceManagementBehavior`
+
+Derives from `ResourceManagementOptions`; same options, defaults and rules.
+
+### HealthCheckBehaviorOptions — `AddStreamingHealthCheckBehavior`
+
+| Option | Type | Default | Valid |
+|---|---|---|---|
+| `HealthCheckIntervalSeconds` | `int` | 10 | ≥ 0 |
+| `StallDetectionThresholdSeconds` | `int` | 30 | ≥ 1 |
+| `MemoryGrowthThresholdBytes` | `long` | 100,000,000 | ≥ 0 |
+| `MinimumThroughputItemsPerSecond` | `double` | 1.0 | ≥ 0 |
+| `MaximumErrorRate` | `double` | 0.1 | 0 to 1 |
+| `AutoTriggerGarbageCollection` | `bool` | `false` | |
+| `IncludeDetailedMemoryStats` | `bool` | `false` | |
+
+## Health reporting
+
+### MediatorHealthOptions — `AddMediatorHealthReporting`
+
+| Option | Type | Default | Valid |
+|---|---|---|---|
+| `OpenCircuitStatus` | `MediatorHealthStatus` | `Unhealthy` | a defined enum value |
+| `HalfOpenCircuitStatus` | `MediatorHealthStatus` | `Degraded` | a defined enum value |
+| `CircuitFilter` | `Func<CircuitBreakerHealth, bool>?` | `null` (report all) | |
+
+## Stream operators
+
+Operators validate their arguments when called, not when enumerated:
+
+| Operator | Rule | Exception |
+|---|---|---|
+| `BatchByCountOrTime` | `maxSize` ≥ 1; 0 < `maxWait` ≤ `uint.MaxValue - 1` ms | `ArgumentOutOfRangeException` |
+| `SelectParallel` | `maxDegreeOfParallelism` ≥ 1; `selector` not null | `ArgumentOutOfRangeException` / `ArgumentNullException` |
+| `RateLimit` | `maxItems` ≥ 1; 0 < `window` ≤ `uint.MaxValue - 1` ms | `ArgumentOutOfRangeException` |
+
+## Every option has an effect
+
+Every public option is read by the behavior it configures; a test (`OptionsUsageGuardTests`) fails the build when an
+option is added that no library code reads. Options that never had an effect were removed in 11.0; see
+[Upgrading](../migration/upgrading.md).
+
+## Presets
+
+Preset values are listed in [Presets](../configuration/presets.md).

@@ -10,10 +10,15 @@ using FS.Mediator.Features.HealthChecking.Behaviors.Streaming.Diagnostics;
 using FS.Mediator.Features.HealthChecking.Models.Enums;
 using FS.Mediator.Features.HealthChecking.Models.Options;
 using FS.Mediator.Features.HealthChecking.Services;
+using FS.Mediator.Features.HealthReporting.Core;
+using FS.Mediator.Features.HealthReporting.Models.Options;
+using FS.Mediator.Features.HealthReporting.Services;
 using FS.Mediator.Features.Logging.Behaviors;
 using FS.Mediator.Features.Logging.Behaviors.Streaming;
 using FS.Mediator.Features.Logging.Models.Options;
 using FS.Mediator.Features.NotificationHandling.Core;
+using FS.Mediator.Features.NotificationHandling.Models.Enums;
+using FS.Mediator.Features.NotificationHandling.Publishers;
 using FS.Mediator.Features.Performance.Behaviors;
 using FS.Mediator.Features.Performance.Behaviors.Streaming;
 using FS.Mediator.Features.Performance.Models.Options;
@@ -70,9 +75,15 @@ public static class ServiceCollectionExtensions
 
         // Register core services
         services.TryAddScoped<IMediator, Features.RequestHandling.Implementation.Mediator>();
-        services.TryAddScoped<ServiceFactory>(provider => provider.GetRequiredService);
+        // GetService (not GetRequiredService): a missing handler must surface as HandlerNotFoundException.
+        services.TryAddScoped<ServiceFactory>(provider => serviceType => provider.GetService(serviceType)!);
         services.TryAddScoped<ServiceFactoryCollection>(provider => 
             serviceType => provider.GetServices(serviceType)!);
+        // Parallel publishing is the default; AddNotificationPublisher replaces it, before or after this call.
+        services.TryAddSingleton<INotificationPublisher, ParallelNotificationPublisher>();
+        // Circuit breaker health with the default policy; AddMediatorHealthReporting replaces the policy, before or after.
+        services.TryAddSingleton(new MediatorHealthOptions());
+        services.TryAddSingleton<IMediatorHealthReporter, MediatorHealthReporter>();
 
         // Register handlers, interceptors, and cross-cutting concern implementations
         RegisterHandlers(services, assemblies);
@@ -81,6 +92,28 @@ public static class ServiceCollectionExtensions
         RegisterExceptionHandlers(services, assemblies);
         RegisterProcessors(services, assemblies);
 
+        return services;
+    }
+
+    /// <summary>
+    /// Registers <see cref="IMediatorHealthReporter"/> (already registered by <see cref="AddFSMediator"/> with the
+    /// default policy) and sets its status policy. Can be called before or after <see cref="AddFSMediator"/>; the last
+    /// call wins.
+    /// </summary>
+    /// <param name="services">The service collection to add the reporter to.</param>
+    /// <param name="configureOptions">Optional policy: the status of open and half-open circuits (defaults: unhealthy and
+    /// degraded) and which circuits to report.</param>
+    /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The configured options contain an invalid value.</exception>
+    public static IServiceCollection AddMediatorHealthReporting(this IServiceCollection services,
+        Action<MediatorHealthOptions>? configureOptions = null)
+    {
+        var options = new MediatorHealthOptions();
+        configureOptions?.Invoke(options);
+        options.Validate();
+
+        services.Replace(ServiceDescriptor.Singleton(options));
+        services.TryAddSingleton<IMediatorHealthReporter, MediatorHealthReporter>();
         return services;
     }
 
@@ -125,11 +158,13 @@ public static class ServiceCollectionExtensions
     /// <param name="configureOptions">Optional configuration action to customize retry behavior.
     /// If not provided, sensible defaults are used (3 retries with exponential backoff).</param>
     /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The configured options contain an invalid value.</exception>
     public static IServiceCollection AddRetryBehavior(this IServiceCollection services, 
         Action<RetryPolicyOptions>? configureOptions = null)
     {
         var options = new RetryPolicyOptions();
         configureOptions?.Invoke(options);
+        options.Validate();
         
         services.AddSingleton(options);
         return services.AddPipelineBehavior(typeof(RetryBehavior<,>));
@@ -172,7 +207,8 @@ public static class ServiceCollectionExtensions
                 options.ShouldRetryPredicate = ex => 
                     ex.GetType().Name.Contains("Timeout") ||
                     ex.GetType().Name.Contains("Connection") ||
-                    ex.GetType().Name.Contains("DeadLock") ||
+                    ex.GetType().Name.Contains("deadlock", StringComparison.OrdinalIgnoreCase) ||
+                    ex.Message.Contains("deadlock", StringComparison.OrdinalIgnoreCase) ||
                     ex.Message.Contains("timeout", StringComparison.OrdinalIgnoreCase);
             }),
             
@@ -184,6 +220,7 @@ public static class ServiceCollectionExtensions
                 options.MaxTotalRetryTime = TimeSpan.FromSeconds(45);
                 options.ShouldRetryPredicate = ex =>
                     ex is System.Net.Http.HttpRequestException ||
+                    ex is TimeoutException || // includes MediatorTimeoutException from the timeout behavior
                     ex is TaskCanceledException ||
                     ex is System.Net.Sockets.SocketException ||
                     (ex.Message.Contains("timeout", StringComparison.OrdinalIgnoreCase)) ||
@@ -203,11 +240,13 @@ public static class ServiceCollectionExtensions
     /// <param name="services">The service collection to add the behavior to.</param>
     /// <param name="configureOptions">Optional configuration action to customize circuit breaker behavior.</param>
     /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The configured options contain an invalid value.</exception>
     public static IServiceCollection AddCircuitBreakerBehavior(this IServiceCollection services, 
         Action<CircuitBreakerOptions>? configureOptions = null)
     {
         var options = new CircuitBreakerOptions();
         configureOptions?.Invoke(options);
+        options.Validate();
         
         services.AddSingleton(options);
         return services.AddPipelineBehavior(typeof(CircuitBreakerBehavior<,>));
@@ -288,9 +327,12 @@ public static class ServiceCollectionExtensions
     /// <param name="services">The service collection to add the behavior to.</param>
     /// <param name="warningThresholdMs">The threshold in milliseconds for logging performance warnings. Default is 500ms.</param>
     /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="warningThresholdMs"/> is negative.</exception>
     public static IServiceCollection AddPerformanceBehavior(this IServiceCollection services, int warningThresholdMs = 500)
     {
-        services.AddSingleton(new PerformanceBehaviorOptions { WarningThresholdMs = warningThresholdMs });
+        var options = new PerformanceBehaviorOptions { WarningThresholdMs = warningThresholdMs };
+        options.Validate();
+        services.AddSingleton(options);
         return services.AddPipelineBehavior(typeof(PerformanceBehavior<,>));
     }
 
@@ -322,12 +364,14 @@ public static class ServiceCollectionExtensions
     /// <param name="services">The service collection to add the behavior to.</param>
     /// <param name="configureOptions">Optional configuration action to customize health monitoring behavior.</param>
     /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The configured options contain an invalid value.</exception>
     public static IServiceCollection AddStreamingHealthCheckBehavior(this IServiceCollection services,
         Action<HealthCheckBehaviorOptions>? configureOptions = null)
     {
         // Create and configure health check options
         var options = new HealthCheckBehaviorOptions();
         configureOptions?.Invoke(options);
+        options.Validate();
         
         // Register the configured options as a singleton so all behavior instances share the same configuration
         services.AddSingleton(options);
@@ -355,6 +399,7 @@ public static class ServiceCollectionExtensions
     /// <param name="configureOptions">Optional configuration action to customize health monitoring behavior.</param>
     /// <param name="reporterLifetime">The service lifetime for the health reporter (default is Scoped).</param>
     /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The configured options contain an invalid value.</exception>
     public static IServiceCollection AddStreamingHealthCheckBehavior<THealthReporter>(
         this IServiceCollection services,
         Action<HealthCheckBehaviorOptions>? configureOptions = null,
@@ -364,6 +409,7 @@ public static class ServiceCollectionExtensions
         // Configure health check options
         var options = new HealthCheckBehaviorOptions();
         configureOptions?.Invoke(options);
+        options.Validate();
         services.AddSingleton(options);
         
         // Register the custom health reporter with specified lifetime
@@ -389,6 +435,7 @@ public static class ServiceCollectionExtensions
     /// <param name="configureOptions">Optional configuration action to customize health monitoring behavior.</param>
     /// <param name="reporterLifetime">The service lifetime for the health reporter (default is Scoped).</param>
     /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The configured options contain an invalid value.</exception>
     public static IServiceCollection AddStreamingHealthCheckBehavior(
         this IServiceCollection services,
         Func<IServiceProvider, IStreamHealthReporter> healthReporterFactory,
@@ -398,6 +445,7 @@ public static class ServiceCollectionExtensions
         // Configure health check options
         var options = new HealthCheckBehaviorOptions();
         configureOptions?.Invoke(options);
+        options.Validate();
         services.AddSingleton(options);
         
         // Register the health reporter using the factory
@@ -520,11 +568,13 @@ public static class ServiceCollectionExtensions
     /// <param name="services">The service collection to add the behavior to.</param>
     /// <param name="configureOptions">Optional configuration action to customize logging behavior.</param>
     /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The configured options contain an invalid value.</exception>
     public static IServiceCollection AddStreamingLoggingBehavior(this IServiceCollection services,
         Action<StreamingLoggingOptions>? configureOptions = null)
     {
         var options = new StreamingLoggingOptions();
         configureOptions?.Invoke(options);
+        options.Validate();
         
         services.AddSingleton(options);
         return services.AddStreamingPipelineBehavior(typeof(StreamingLoggingBehavior<,>));
@@ -548,11 +598,13 @@ public static class ServiceCollectionExtensions
     /// <param name="services">The service collection to add the behavior to.</param>
     /// <param name="configureOptions">Optional configuration action to customize retry behavior.</param>
     /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The configured options contain an invalid value.</exception>
     public static IServiceCollection AddStreamingRetryBehavior(this IServiceCollection services,
         Action<StreamingRetryOptions>? configureOptions = null)
     {
         var options = new StreamingRetryOptions();
         configureOptions?.Invoke(options);
+        options.Validate();
         
         services.AddSingleton(options);
         return services.AddStreamingPipelineBehavior(typeof(StreamingRetryBehavior<,>));
@@ -575,11 +627,13 @@ public static class ServiceCollectionExtensions
     /// <param name="services">The service collection to add the behavior to.</param>
     /// <param name="configureOptions">Optional configuration action to customize circuit breaker behavior.</param>
     /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The configured options contain an invalid value.</exception>
     public static IServiceCollection AddStreamingCircuitBreakerBehavior(this IServiceCollection services,
         Action<StreamingCircuitBreakerOptions>? configureOptions = null)
     {
         var options = new StreamingCircuitBreakerOptions();
         configureOptions?.Invoke(options);
+        options.Validate();
         
         services.AddSingleton(options);
         return services.AddStreamingPipelineBehavior(typeof(StreamingCircuitBreakerBehavior<,>));
@@ -602,11 +656,13 @@ public static class ServiceCollectionExtensions
     /// <param name="services">The service collection to add the behavior to.</param>
     /// <param name="configureOptions">Optional configuration action to customize performance monitoring.</param>
     /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The configured options contain an invalid value.</exception>
     public static IServiceCollection AddStreamingPerformanceBehavior(this IServiceCollection services,
         Action<StreamingPerformanceOptions>? configureOptions = null)
     {
         var options = new StreamingPerformanceOptions();
         configureOptions?.Invoke(options);
+        options.Validate();
         
         services.AddSingleton(options);
         return services.AddStreamingPipelineBehavior(typeof(StreamingPerformanceBehavior<,>));
@@ -625,6 +681,11 @@ public static class ServiceCollectionExtensions
     /// - Comprehensive visibility (logging and performance monitoring)
     /// - Fault tolerance (retry and circuit breaker)
     /// - Optimal performance (intelligent retry strategies and performance tracking)
+    ///
+    /// Registration order (outermost first): logging, circuit breaker, retry, performance. The retry runs inside the
+    /// circuit breaker, so it sees the handler's own exceptions (the circuit breaker reports failures as
+    /// <see cref="FS.Mediator.Features.StreamHandling.Exceptions.StreamingOperationException"/>, which the retry
+    /// predicate does not match), and the circuit breaker counts one result per stream after its retries.
     /// </summary>
     /// <param name="services">The service collection to add behaviors to.</param>
     /// <returns>The service collection for chaining.</returns>
@@ -635,14 +696,6 @@ public static class ServiceCollectionExtensions
             {
                 options.LogProgressEveryNItems = 1000;      // Log every 1000 items
                 options.LogProgressEveryNSeconds = 30;       // Log every 30 seconds
-                options.LogDetailedMetrics = true;           // Include performance metrics
-            })
-            .AddStreamingRetryBehavior(options =>
-            {
-                options.MaxRetryAttempts = 2;                // 3 total attempts (1 initial + 2 retries)
-                options.InitialDelay = TimeSpan.FromSeconds(2);
-                options.RetryStrategy = RetryStrategy.ExponentialBackoff;
-                options.MaxTotalRetryTime = TimeSpan.FromMinutes(5);
             })
             .AddStreamingCircuitBreakerBehavior(options =>
             {
@@ -650,6 +703,14 @@ public static class ServiceCollectionExtensions
                 options.MinimumThroughput = 3;               // Fewer samples needed
                 options.SamplingDuration = TimeSpan.FromMinutes(5);
                 options.DurationOfBreak = TimeSpan.FromMinutes(2);
+            })
+            // Inside the circuit breaker: the circuit breaker wraps failures, which would hide them from the retry
+            .AddStreamingRetryBehavior(options =>
+            {
+                options.MaxRetryAttempts = 2;                // 3 total attempts (1 initial + 2 retries)
+                options.InitialDelay = TimeSpan.FromSeconds(2);
+                options.RetryStrategy = RetryStrategy.ExponentialBackoff;
+                options.MaxTotalRetryTime = TimeSpan.FromMinutes(5);
             })
             .AddStreamingPerformanceBehavior(options =>
             {
@@ -682,11 +743,13 @@ public static class ServiceCollectionExtensions
     /// <param name="services">The service collection to add the behavior to.</param>
     /// <param name="configureOptions">Optional configuration action to customize resource management behavior.</param>
     /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The configured options contain an invalid value.</exception>
     public static IServiceCollection AddResourceManagementBehavior(this IServiceCollection services,
         Action<ResourceManagementOptions>? configureOptions = null)
     {
         var options = new ResourceManagementOptions();
         configureOptions?.Invoke(options);
+        options.Validate();
         
         services.AddSingleton(options);
         return services.AddPipelineBehavior(typeof(ResourceManagementBehavior<,>));
@@ -712,7 +775,6 @@ public static class ServiceCollectionExtensions
                 options.ForceFullGarbageCollection = true;
                 options.MonitoringIntervalSeconds = 15; // Frequent monitoring
                 options.CleanupStrategy = ResourceCleanupStrategy.Aggressive;
-                options.EnableDisposableResourceTracking = true;
                 options.CollectDetailedMemoryStats = false; // Reduce overhead
             }),
             
@@ -724,7 +786,6 @@ public static class ServiceCollectionExtensions
                 options.AutoTriggerGarbageCollection = false; // Let GC manage itself
                 options.MonitoringIntervalSeconds = 60; // Less frequent monitoring
                 options.CleanupStrategy = ResourceCleanupStrategy.Conservative;
-                options.EnableDisposableResourceTracking = false; // Reduce overhead
                 options.CollectDetailedMemoryStats = false;
             }),
             
@@ -737,7 +798,6 @@ public static class ServiceCollectionExtensions
                 options.ForceFullGarbageCollection = false;
                 options.MonitoringIntervalSeconds = 30;
                 options.CleanupStrategy = ResourceCleanupStrategy.Balanced;
-                options.EnableDisposableResourceTracking = true;
                 options.CollectDetailedMemoryStats = false;
             }),
             
@@ -749,7 +809,6 @@ public static class ServiceCollectionExtensions
                 options.AutoTriggerGarbageCollection = false; // Predictable behavior for debugging
                 options.MonitoringIntervalSeconds = 10; // Frequent monitoring for debugging
                 options.CleanupStrategy = ResourceCleanupStrategy.Conservative;
-                options.EnableDisposableResourceTracking = true; // Help find resource leaks
                 options.CollectDetailedMemoryStats = true; // Full diagnostics
             }),
             
@@ -778,11 +837,13 @@ public static class ServiceCollectionExtensions
     /// <param name="services">The service collection to add the behavior to.</param>
     /// <param name="configureOptions">Optional configuration action to customize streaming resource management.</param>
     /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The configured options contain an invalid value.</exception>
     public static IServiceCollection AddStreamingResourceManagementBehavior(this IServiceCollection services,
-        Action<ResourceManagementOptions>? configureOptions = null)
+        Action<StreamingResourceManagementOptions>? configureOptions = null)
     {
-        var options = new ResourceManagementOptions();
+        var options = new StreamingResourceManagementOptions();
         configureOptions?.Invoke(options);
+        options.Validate();
         
         services.AddSingleton(options);
         return services.AddStreamingPipelineBehavior(typeof(StreamingResourceManagementBehavior<,>));
@@ -808,7 +869,6 @@ public static class ServiceCollectionExtensions
                 options.ForceFullGarbageCollection = true;
                 options.MonitoringIntervalSeconds = 15; // Frequent monitoring
                 options.CleanupStrategy = ResourceCleanupStrategy.Aggressive;
-                options.EnableDisposableResourceTracking = true;
                 options.CollectDetailedMemoryStats = false; // Reduce overhead
             }),
             
@@ -820,7 +880,6 @@ public static class ServiceCollectionExtensions
                 options.AutoTriggerGarbageCollection = false; // Let GC manage itself
                 options.MonitoringIntervalSeconds = 60; // Less frequent monitoring
                 options.CleanupStrategy = ResourceCleanupStrategy.Conservative;
-                options.EnableDisposableResourceTracking = false; // Reduce overhead
                 options.CollectDetailedMemoryStats = false;
             }),
             
@@ -833,7 +892,6 @@ public static class ServiceCollectionExtensions
                 options.ForceFullGarbageCollection = false;
                 options.MonitoringIntervalSeconds = 30;
                 options.CleanupStrategy = ResourceCleanupStrategy.Balanced;
-                options.EnableDisposableResourceTracking = true;
                 options.CollectDetailedMemoryStats = false;
             }),
             
@@ -845,7 +903,6 @@ public static class ServiceCollectionExtensions
                 options.AutoTriggerGarbageCollection = false; // Predictable behavior for debugging
                 options.MonitoringIntervalSeconds = 10; // Frequent monitoring for debugging
                 options.CleanupStrategy = ResourceCleanupStrategy.Conservative;
-                options.EnableDisposableResourceTracking = true; // Help find resource leaks
                 options.CollectDetailedMemoryStats = true; // Full diagnostics
             }),
             
@@ -878,11 +935,13 @@ public static class ServiceCollectionExtensions
     /// <param name="services">The service collection to add the behavior to.</param>
     /// <param name="configureOptions">Optional configuration action to customize backpressure handling.</param>
     /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The configured options contain an invalid value.</exception>
     public static IServiceCollection AddStreamingBackpressureBehavior(this IServiceCollection services,
         Action<BackpressureOptions>? configureOptions = null)
     {
         var options = new BackpressureOptions();
         configureOptions?.Invoke(options);
+        options.Validate();
         
         services.AddSingleton(options);
         return services.AddStreamingPipelineBehavior(typeof(StreamingBackpressureBehavior<,>));
@@ -940,7 +999,6 @@ public static class ServiceCollectionExtensions
                 options.HighWaterMarkThreshold = 0.6;
                 options.LowWaterMarkThreshold = 0.2;
                 options.PreferNewerItems = true; // Always keep latest data
-                options.MeasurementWindowSeconds = 10; // Quick response
                 options.CollectDetailedMetrics = true;
             }),
             
@@ -952,7 +1010,6 @@ public static class ServiceCollectionExtensions
                 options.HighWaterMarkThreshold = 0.8;
                 options.LowWaterMarkThreshold = 0.4;
                 options.SampleRate = 10; // 10% sampling under pressure
-                options.EnableAdaptiveBackpressure = true;
                 options.CollectDetailedMetrics = true;
             }),
             
@@ -986,6 +1043,11 @@ public static class ServiceCollectionExtensions
     /// 
     /// This package is recommended for production streaming systems where
     /// reliability, efficiency, and observability are all critical requirements.
+    ///
+    /// Registration order (outermost first): resource management, backpressure, health check, performance, circuit
+    /// breaker, retry, logging. As in <see cref="AddStreamingResiliencePackage"/>, the retry runs inside the circuit
+    /// breaker so that it sees the handler's own exceptions rather than the circuit breaker's
+    /// <see cref="FS.Mediator.Features.StreamHandling.Exceptions.StreamingOperationException"/>.
     /// </summary>
     /// <param name="services">The service collection to add behaviors to.</param>
     /// <param name="resourcePreset">Resource management preset (default: Balanced)</param>
@@ -1011,16 +1073,6 @@ public static class ServiceCollectionExtensions
                 options.TimeToFirstItemWarningMs = 3000;
                 options.MinimumThroughputItemsPerSecond = 50;
                 options.ThroughputCheckIntervalSeconds = 20;
-                options.CollectMemoryMetrics = true; // Enhanced memory tracking
-            })
-            
-            // Retry logic for resilience
-            .AddStreamingRetryBehavior(options =>
-            {
-                options.MaxRetryAttempts = 2;
-                options.InitialDelay = TimeSpan.FromSeconds(1);
-                options.RetryStrategy = RetryStrategy.ExponentialBackoff;
-                options.MaxTotalRetryTime = TimeSpan.FromMinutes(3);
             })
             
             // Circuit breaker for system protection
@@ -1032,12 +1084,20 @@ public static class ServiceCollectionExtensions
                 options.DurationOfBreak = TimeSpan.FromMinutes(1);
             })
             
+            // Retry logic for resilience, inside the circuit breaker so it sees the handler's own exceptions
+            .AddStreamingRetryBehavior(options =>
+            {
+                options.MaxRetryAttempts = 2;
+                options.InitialDelay = TimeSpan.FromSeconds(1);
+                options.RetryStrategy = RetryStrategy.ExponentialBackoff;
+                options.MaxTotalRetryTime = TimeSpan.FromMinutes(3);
+            })
+            
             // Comprehensive logging ties everything together
             .AddStreamingLoggingBehavior(options =>
             {
                 options.LogProgressEveryNItems = 2500;
                 options.LogProgressEveryNSeconds = 45;
-                options.LogDetailedMetrics = true;
             });
     }
 
@@ -1137,9 +1197,9 @@ public static class ServiceCollectionExtensions
     /// <param name="configureOptions">Optional configuration to control rethrow and logging behavior.</param>
     /// <returns>The service collection for chaining.</returns>
     public static IServiceCollection AddStreamingExceptionHandlingBehavior(this IServiceCollection services,
-        Action<ExceptionHandlingOptions>? configureOptions = null)
+        Action<StreamingExceptionHandlingOptions>? configureOptions = null)
     {
-        var options = new ExceptionHandlingOptions();
+        var options = new StreamingExceptionHandlingOptions();
         configureOptions?.Invoke(options);
 
         services.AddSingleton(options);
@@ -1155,10 +1215,10 @@ public static class ServiceCollectionExtensions
     ///
     /// Think of this as a chess clock for your requests. Each request gets a fixed
     /// amount of time to complete, and when the clock runs out, the request is
-    /// cancelled with a <see cref="Timeout.Exceptions.MediatorTimeoutException"/>
+    /// cancelled with a <see cref="FS.Mediator.Features.Timeout.Exceptions.MediatorTimeoutException"/>
     /// that includes the request type and configured timeout for diagnostics.
     ///
-    /// The behavior uses <see cref="CancellationTokenSource.CreateLinkedTokenSource"/>
+    /// The behavior uses <see cref="CancellationTokenSource.CreateLinkedTokenSource(CancellationToken, CancellationToken)"/>
     /// to combine the caller's cancellation with the timeout, ensuring both are respected.
     /// Only timeout-caused cancellations are wrapped; caller-initiated cancellations
     /// propagate as normal <see cref="OperationCanceledException"/>.
@@ -1172,11 +1232,13 @@ public static class ServiceCollectionExtensions
     /// <param name="services">The service collection to add the behavior to.</param>
     /// <param name="configureOptions">Optional configuration to set the timeout duration. Default is 30 seconds.</param>
     /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The configured options contain an invalid value.</exception>
     public static IServiceCollection AddTimeoutBehavior(this IServiceCollection services,
         Action<TimeoutOptions>? configureOptions = null)
     {
         var options = new TimeoutOptions();
         configureOptions?.Invoke(options);
+        options.Validate();
 
         services.AddSingleton(options);
         return services.AddPipelineBehavior(typeof(TimeoutBehavior<,>));
@@ -1244,11 +1306,13 @@ public static class ServiceCollectionExtensions
     /// <param name="services">The service collection to add the behavior to.</param>
     /// <param name="configureOptions">Optional configuration to set the timeout duration. Default is 30 seconds.</param>
     /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The configured options contain an invalid value.</exception>
     public static IServiceCollection AddStreamingTimeoutBehavior(this IServiceCollection services,
-        Action<TimeoutOptions>? configureOptions = null)
+        Action<StreamingTimeoutOptions>? configureOptions = null)
     {
-        var options = new TimeoutOptions();
+        var options = new StreamingTimeoutOptions();
         configureOptions?.Invoke(options);
+        options.Validate();
 
         services.AddSingleton(options);
         return services.AddStreamingPipelineBehavior(typeof(StreamingTimeoutBehavior<,>));
@@ -1495,6 +1559,55 @@ public static class ServiceCollectionExtensions
 
     #endregion
 
+    #region Notification Publishing
+
+    /// <summary>
+    /// Replaces the notification publisher with <typeparamref name="TPublisher"/>, resolved from the container.
+    /// The publisher decides how the handlers of a published notification run (in parallel, one by one, how failures
+    /// are reported). Without this call <see cref="ParallelNotificationPublisher"/> is used.
+    /// Can be called before or after <see cref="AddFSMediator"/>; the last call wins.
+    /// </summary>
+    /// <typeparam name="TPublisher">The publisher implementation.</typeparam>
+    /// <param name="services">The service collection to register with.</param>
+    /// <param name="serviceLifetime">The publisher's lifetime (default is Singleton). Use Scoped when it depends on
+    /// scoped services.</param>
+    /// <returns>The service collection for chaining.</returns>
+    public static IServiceCollection AddNotificationPublisher<TPublisher>(
+        this IServiceCollection services,
+        ServiceLifetime serviceLifetime = ServiceLifetime.Singleton)
+        where TPublisher : class, INotificationPublisher
+    {
+        services.RemoveAll<INotificationPublisher>();
+        services.Add(new ServiceDescriptor(typeof(INotificationPublisher), typeof(TPublisher), serviceLifetime));
+        return services;
+    }
+
+    /// <summary>
+    /// Replaces the notification publisher with one of the built-in strategies:
+    /// <see cref="NotificationPublishStrategy.Parallel"/> (the default),
+    /// <see cref="NotificationPublishStrategy.Sequential"/> (in registration order, stops at the first exception) or
+    /// <see cref="NotificationPublishStrategy.SequentialContinueOnException"/> (in registration order, runs every
+    /// handler, then throws an <see cref="AggregateException"/> with all failures).
+    /// Can be called before or after <see cref="AddFSMediator"/>; the last call wins.
+    /// </summary>
+    /// <param name="services">The service collection to register with.</param>
+    /// <param name="strategy">The publish strategy.</param>
+    /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="strategy"/> is not a defined value.</exception>
+    public static IServiceCollection AddNotificationPublisher(this IServiceCollection services, NotificationPublishStrategy strategy)
+    {
+        return strategy switch
+        {
+            NotificationPublishStrategy.Parallel => services.AddNotificationPublisher<ParallelNotificationPublisher>(),
+            NotificationPublishStrategy.Sequential => services.AddNotificationPublisher<SequentialNotificationPublisher>(),
+            NotificationPublishStrategy.SequentialContinueOnException =>
+                services.AddNotificationPublisher<SequentialContinueOnExceptionNotificationPublisher>(),
+            _ => throw new ArgumentOutOfRangeException(nameof(strategy), strategy, "Unknown notification publish strategy.")
+        };
+    }
+
+    #endregion
+
     #region Private Helper Methods
 
     /// <summary>
@@ -1510,14 +1623,15 @@ public static class ServiceCollectionExtensions
         {
             var interfaces = handlerType.GetInterfaces()
                 .Where(i => i.IsGenericType && 
-                           (i.GetGenericTypeDefinition() == typeof(IRequestHandler<,>) || 
+                           (i.GetGenericTypeDefinition() == typeof(IRequestHandler<,>) ||
+                            i.GetGenericTypeDefinition() == typeof(IRequestHandler<>) ||
                             i.GetGenericTypeDefinition() == typeof(IStreamRequestHandler<,>) ||
                             i.GetGenericTypeDefinition() == typeof(INotificationHandler<>)))
                 .ToList();
 
             foreach (var interfaceType in interfaces)
             {
-                services.AddScoped(interfaceType, handlerType);
+                services.TryAddEnumerable(ServiceDescriptor.Scoped(interfaceType, handlerType));
             }
         }
     }
@@ -1547,13 +1661,13 @@ public static class ServiceCollectionExtensions
             // Register typed interceptors
             foreach (var interfaceType in interfaces)
             {
-                services.AddScoped(interfaceType, interceptorType);
+                services.TryAddEnumerable(ServiceDescriptor.Scoped(interfaceType, interceptorType));
             }
 
             // Register global interceptors
             foreach (var interfaceType in globalInterfaces)
             {
-                services.AddScoped(interfaceType, interceptorType);
+                services.TryAddEnumerable(ServiceDescriptor.Scoped(interfaceType, interceptorType));
             }
         }
     }
@@ -1566,10 +1680,11 @@ public static class ServiceCollectionExtensions
     {
         return assemblies
             .SelectMany(assembly => assembly.GetTypes())
-            .Where(type => type is { IsClass: true, IsAbstract: false })
+            .Where(type => type is { IsClass: true, IsAbstract: false, IsGenericTypeDefinition: false })
             .Where(type => type.GetInterfaces()
                 .Any(i => i.IsGenericType && 
                          (i.GetGenericTypeDefinition() == typeof(IRequestHandler<,>) ||
+                          i.GetGenericTypeDefinition() == typeof(IRequestHandler<>) ||
                           i.GetGenericTypeDefinition() == typeof(IStreamRequestHandler<,>) ||
                           i.GetGenericTypeDefinition() == typeof(INotificationHandler<>))));
     }
@@ -1582,7 +1697,7 @@ public static class ServiceCollectionExtensions
     {
         return assemblies
             .SelectMany(assembly => assembly.GetTypes())
-            .Where(type => type is { IsClass: true, IsAbstract: false })
+            .Where(type => type is { IsClass: true, IsAbstract: false, IsGenericTypeDefinition: false })
             .Where(type => type.GetInterfaces()
                 .Any(i => (i.IsGenericType &&
                           (i.GetGenericTypeDefinition() == typeof(IRequestInterceptor<,>) ||
@@ -1600,7 +1715,7 @@ public static class ServiceCollectionExtensions
     {
         var validatorTypes = assemblies
             .SelectMany(assembly => assembly.GetTypes())
-            .Where(type => type is { IsClass: true, IsAbstract: false })
+            .Where(type => type is { IsClass: true, IsAbstract: false, IsGenericTypeDefinition: false })
             .Where(type => type.GetInterfaces()
                 .Any(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IValidator<>)));
 
@@ -1612,7 +1727,7 @@ public static class ServiceCollectionExtensions
 
             foreach (var interfaceType in interfaces)
             {
-                services.AddScoped(interfaceType, validatorType);
+                services.TryAddEnumerable(ServiceDescriptor.Scoped(interfaceType, validatorType));
             }
         }
     }
@@ -1626,7 +1741,7 @@ public static class ServiceCollectionExtensions
     {
         var handlerTypes = assemblies
             .SelectMany(assembly => assembly.GetTypes())
-            .Where(type => type is { IsClass: true, IsAbstract: false })
+            .Where(type => type is { IsClass: true, IsAbstract: false, IsGenericTypeDefinition: false })
             .Where(type => type.GetInterfaces()
                 .Any(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IExceptionHandler<,,>)));
 
@@ -1638,7 +1753,7 @@ public static class ServiceCollectionExtensions
 
             foreach (var interfaceType in interfaces)
             {
-                services.AddScoped(interfaceType, handlerType);
+                services.TryAddEnumerable(ServiceDescriptor.Scoped(interfaceType, handlerType));
             }
         }
     }
@@ -1653,7 +1768,7 @@ public static class ServiceCollectionExtensions
     {
         var processorTypes = assemblies
             .SelectMany(assembly => assembly.GetTypes())
-            .Where(type => type is { IsClass: true, IsAbstract: false })
+            .Where(type => type is { IsClass: true, IsAbstract: false, IsGenericTypeDefinition: false })
             .Where(type => type.GetInterfaces()
                 .Any(i => i.IsGenericType &&
                          (i.GetGenericTypeDefinition() == typeof(IRequestPreProcessor<>) ||
@@ -1669,7 +1784,7 @@ public static class ServiceCollectionExtensions
 
             foreach (var interfaceType in interfaces)
             {
-                services.AddScoped(interfaceType, processorType);
+                services.TryAddEnumerable(ServiceDescriptor.Scoped(interfaceType, processorType));
             }
         }
     }

@@ -3,6 +3,7 @@ using System.Threading.Channels;
 using FS.Mediator.Features.Backpressure.Models;
 using FS.Mediator.Features.Backpressure.Models.Enums;
 using FS.Mediator.Features.Backpressure.Models.Options;
+using FS.Mediator.Features.ResourceManagement.Core;
 using FS.Mediator.Features.StreamHandling.Core;
 using Microsoft.Extensions.Logging;
 
@@ -34,14 +35,48 @@ namespace FS.Mediator.Features.Backpressure.Behaviors.Streaming;
 /// </summary>
 /// <typeparam name="TRequest">The type of streaming request</typeparam>
 /// <typeparam name="TResponse">The type of each item in the stream</typeparam>
+/// <param name="logger">Logger used for backpressure diagnostics.</param>
+/// <param name="options">Backpressure configuration.</param>
+/// <param name="timeProvider">Clock and timer source; defaults to <see cref="TimeProvider.System"/>.</param>
+/// <param name="garbageCollector">Memory usage source for metrics; defaults to <see cref="SystemGarbageCollector.Instance"/>.</param>
+/// <exception cref="ArgumentOutOfRangeException"><paramref name="options"/> contains an invalid value
+/// (see <see cref="BackpressureOptions"/>).</exception>
 public class StreamingBackpressureBehavior<TRequest, TResponse>(
     ILogger<StreamingBackpressureBehavior<TRequest, TResponse>> logger,
-    BackpressureOptions options) : IStreamPipelineBehavior<TRequest, TResponse>
+    BackpressureOptions options,
+    TimeProvider? timeProvider = null,
+    IGarbageCollector? garbageCollector = null) : IStreamPipelineBehavior<TRequest, TResponse>
     where TRequest : IStreamRequest<TResponse>
 {
-    private readonly ILogger<StreamingBackpressureBehavior<TRequest, TResponse>> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-    private readonly BackpressureOptions _options = options ?? throw new ArgumentNullException(nameof(options));
+    // How long the Buffer strategy waits for room in a full buffer before dropping the item.
+    private static readonly TimeSpan BufferWriteTimeout = TimeSpan.FromSeconds(1);
+    // Polling interval and safety limit of the Block strategy.
+    private static readonly TimeSpan BlockPollInterval = TimeSpan.FromMilliseconds(100);
+    private static readonly TimeSpan BlockTimeout = TimeSpan.FromSeconds(30);
 
+    private readonly ILogger<StreamingBackpressureBehavior<TRequest, TResponse>> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+    private readonly BackpressureOptions _options = ValidOptions(options);
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+    private readonly IGarbageCollector _gc = garbageCollector ?? SystemGarbageCollector.Instance;
+
+    private DateTime UtcNow => _timeProvider.GetUtcNow().UtcDateTime;
+
+    private static BackpressureOptions ValidOptions(BackpressureOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        options.Validate();
+        return options;
+    }
+
+    /// <summary>
+    /// Items written to the buffer and not yet taken by the consumer or evicted by the Drop strategy. Read by the
+    /// producer while it decides about the next item, so that item is not counted, and neither are items that were
+    /// dropped or skipped.
+    /// </summary>
+    private static long BufferedItems(BackpressureSession session) =>
+        session.ItemsWritten - session.ItemsConsumed - session.ItemsEvicted;
+
+    /// <inheritdoc />
     public async IAsyncEnumerable<TResponse> HandleAsync(
         TRequest request, 
         StreamRequestHandlerDelegate<TResponse> next,
@@ -58,7 +93,8 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
         var channelOptions = new BoundedChannelOptions(_options.MaxBufferSize)
         {
             FullMode = BoundedChannelFullMode.Wait, // This creates natural backpressure
-            SingleReader = true,  // Optimize for single consumer
+            // Single consumer, except that Drop with PreferNewerItems lets the producer take the oldest item out
+            SingleReader = !EvictsOldest,
             SingleWriter = true   // Optimize for single producer
         };
         
@@ -71,23 +107,28 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
         {
             SessionId = sessionId,
             RequestType = typeof(TRequest),
-            StartTime = DateTime.UtcNow,
+            StartTime = UtcNow,
             Strategy = _options.Strategy,
             MaxBufferSize = _options.MaxBufferSize,
             HighWaterMark = (int)(_options.MaxBufferSize * _options.HighWaterMarkThreshold),
             LowWaterMark = (int)(_options.MaxBufferSize * _options.LowWaterMarkThreshold)
         };
         
+        // The producer gets its own token so it can be stopped when the consumer abandons the stream
+        // (e.g. breaks out of await foreach); otherwise it would stay blocked on a full buffer forever.
+        using var producerCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var producerToken = producerCts.Token;
+
         // Producer task manages the incoming stream and applies backpressure strategies
         var producerTask = Task.Run(async () =>
         {
             try
             {
-                await foreach (var item in next(cancellationToken))
+                await foreach (var item in next(producerToken))
                 {
                     // Update session metrics - this is our "restaurant monitoring system"
                     session.ItemsProduced++;
-                    session.LastProducerActivity = DateTime.UtcNow;
+                    session.LastProducerActivity = UtcNow;
                     
                     // Check if we need to apply backpressure based on current conditions
                     var backpressureNeeded = await ShouldApplyBackpressureAsync(session);
@@ -95,7 +136,7 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
                     if (backpressureNeeded)
                     {
                         // Apply the configured backpressure strategy
-                        var handled = await ApplyBackpressureStrategyAsync(session, item, writer, cancellationToken);
+                        var handled = await ApplyBackpressureStrategyAsync(session, item, channel, producerToken);
                         
                         if (!handled)
                         {
@@ -103,18 +144,15 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
                             session.ItemsDropped++;
                             continue;
                         }
+                        session.ItemsWritten++;
                     }
                     else
                     {
                         // Normal operation - send item through the channel
-                        var wrapper = new BackpressureWrapper<TResponse>
-                        {
-                            Item = item,
-                            ProducedAt = DateTime.UtcNow,
-                            SequenceNumber = session.ItemsProduced
-                        };
+                        var wrapper = new BackpressureWrapper<TResponse>(item, UtcNow);
                         
-                        await writer.WriteAsync(wrapper, cancellationToken).ConfigureAwait(false);
+                        await writer.WriteAsync(wrapper, producerToken).ConfigureAwait(false);
+                        session.ItemsWritten++;
                     }
                     
                     // Perform periodic monitoring and metrics collection
@@ -138,35 +176,48 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
             {
                 writer.Complete();
             }
-        }, cancellationToken);
+        }, producerToken);
         
         // Consumer side - yield items from the channel while tracking consumption rates
-        var lastConsumerActivity = DateTime.UtcNow;
+        var lastConsumerActivity = UtcNow;
         
-        await foreach (var wrapper in reader.ReadAllAsync(cancellationToken))
+        try
         {
-            // Update consumer metrics
-            session.ItemsConsumed++;
-            session.LastConsumerActivity = DateTime.UtcNow;
-            lastConsumerActivity = DateTime.UtcNow;
-            
-            // Calculate and log latency if detailed metrics are enabled
-            if (_options.CollectDetailedMetrics)
+            await foreach (var wrapper in reader.ReadAllAsync(cancellationToken))
             {
-                var latency = DateTime.UtcNow - wrapper.ProducedAt;
-                session.TotalLatency += latency;
+                // Update consumer metrics
+                session.ItemsConsumed++;
+                session.LastConsumerActivity = UtcNow;
+                lastConsumerActivity = UtcNow;
                 
-                if (latency > session.MaxLatency)
+                // Calculate and log latency if detailed metrics are enabled
+                if (_options.CollectDetailedMetrics)
                 {
-                    session.MaxLatency = latency;
+                    var latency = UtcNow - wrapper.ProducedAt;
+                    session.TotalLatency += latency;
+                    
+                    if (latency > session.MaxLatency)
+                    {
+                        session.MaxLatency = latency;
+                    }
                 }
+                
+                yield return wrapper.Item; // ← Safe yielding with comprehensive backpressure protection
             }
             
-            yield return wrapper.Item; // ← Safe yielding with comprehensive backpressure protection
+            // Ensure producer task completed and handle any errors
+            await producerTask;
         }
-        
-        // Ensure producer task completed and handle any errors
-        await producerTask;
+        finally
+        {
+            if (!producerTask.IsCompleted)
+            {
+                // The consumer stopped early or was cancelled: stop the producer and wait for it to unwind.
+                await producerCts.CancelAsync();
+                await Task.WhenAny(producerTask).ConfigureAwait(false);
+                _ = producerTask.Exception; // already logged by the producer; observe it
+            }
+        }
         
         // Log final backpressure statistics
         await LogFinalBackpressureStatsAsync(session);
@@ -179,7 +230,7 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
     private Task<bool> ShouldApplyBackpressureAsync(BackpressureSession session)
     {
         // First, check the basic buffer size threshold
-        var currentBufferEstimate = session.ItemsProduced - session.ItemsConsumed;
+        var currentBufferEstimate = BufferedItems(session);
         
         // Primary trigger: buffer size approaching capacity
         if (currentBufferEstimate >= session.HighWaterMark)
@@ -190,7 +241,7 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
                     session.SessionId, currentBufferEstimate, session.HighWaterMark);
                 
                 session.BackpressureActive = true;
-                session.BackpressureStartTime = DateTime.UtcNow;
+                session.BackpressureStartTime = UtcNow;
             }
             
             return Task.FromResult(true);
@@ -203,7 +254,7 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
                 session.SessionId, currentBufferEstimate, session.LowWaterMark);
             
             session.BackpressureActive = false;
-            session.BackpressureEndTime = DateTime.UtcNow;
+            session.BackpressureEndTime = UtcNow;
             
             if (session.BackpressureStartTime.HasValue)
             {
@@ -227,7 +278,7 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
             {
                 _logger.LogInformation("Custom backpressure trigger activated for session {SessionId}", session.SessionId);
                 session.BackpressureActive = true;
-                session.BackpressureStartTime = DateTime.UtcNow;
+                session.BackpressureStartTime = UtcNow;
                 return Task.FromResult(true);
             }
         }
@@ -249,13 +300,14 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
     private async Task<bool> ApplyBackpressureStrategyAsync(
         BackpressureSession session, 
         TResponse item, 
-        ChannelWriter<BackpressureWrapper<TResponse>> writer, 
+        Channel<BackpressureWrapper<TResponse>> channel, 
         CancellationToken cancellationToken)
     {
+        var writer = channel.Writer;
         return _options.Strategy switch
         {
             BackpressureStrategy.Buffer => await ApplyBufferStrategyAsync(session, item, writer, cancellationToken),
-            BackpressureStrategy.Drop => await ApplyDropStrategyAsync(session, item, writer, cancellationToken),
+            BackpressureStrategy.Drop => await ApplyDropStrategyAsync(session, item, channel, cancellationToken),
             BackpressureStrategy.Throttle => await ApplyThrottleStrategyAsync(session, item, writer, cancellationToken),
             BackpressureStrategy.Sample => await ApplySampleStrategyAsync(session, item, writer, cancellationToken),
             BackpressureStrategy.Block => await ApplyBlockStrategyAsync(session, item, writer, cancellationToken),
@@ -276,29 +328,29 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
     {
         try
         {
-            var wrapper = new BackpressureWrapper<TResponse>
+            var wrapper = new BackpressureWrapper<TResponse>(item, UtcNow);
+            
+            // Fast path: there is room in the buffer
+            if (writer.TryWrite(wrapper))
             {
-                Item = item,
-                ProducedAt = DateTime.UtcNow,
-                SequenceNumber = session.ItemsProduced,
-                BackpressureApplied = true
-            };
+                return true;
+            }
             
-            // Try to write with a timeout to avoid infinite blocking
-            var writeTask = writer.WriteAsync(wrapper, cancellationToken);
-            var timeoutTask = Task.Delay(1000, cancellationToken); // 1 second timeout
-            
-            var completedTask = await Task.WhenAny(writeTask.AsTask(), timeoutTask);
-            
-            if (completedTask == timeoutTask)
+            // Try to write with a timeout to avoid infinite blocking. The pending write is cancelled on
+            // timeout so an item reported as dropped can never be delivered later.
+            using var timeoutCts = new CancellationTokenSource(BufferWriteTimeout, _timeProvider);
+            using var writeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
+            try
             {
-                // Timeout occurred - buffer is likely full
+                await writer.WriteAsync(wrapper, writeCts.Token).ConfigureAwait(false);
+                return true; // Item successfully buffered
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                // Timeout occurred - buffer is full
                 _logger.LogWarning("Buffer strategy timeout for session {SessionId} - buffer may be full", session.SessionId);
                 return false; // Item not handled
             }
-            
-            await writeTask; // Ensure the write completed successfully
-            return true; // Item successfully buffered
         }
         catch (InvalidOperationException)
         {
@@ -308,49 +360,42 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
     }
     
     /// <summary>
-    /// Drop strategy: Discard items when under pressure.
-    /// This is like a restaurant that stops taking orders when the kitchen is overwhelmed.
-    /// Maintains system stability at the cost of losing some data.
+    /// True when the Drop strategy keeps the newest items, i.e. evicts the oldest buffered item when the buffer is full.
+    /// </summary>
+    private bool EvictsOldest => _options.Strategy == BackpressureStrategy.Drop && _options.PreferNewerItems;
+
+    /// <summary>
+    /// Drop strategy: once the buffer is full, discard either the oldest buffered item (to make room for the incoming
+    /// one, <see cref="BackpressureOptions.PreferNewerItems"/> = true) or the incoming item (false). Below capacity
+    /// the item is buffered as usual.
     /// </summary>
     private async Task<bool> ApplyDropStrategyAsync(
         BackpressureSession session, 
         TResponse item, 
-        ChannelWriter<BackpressureWrapper<TResponse>> writer, 
+        Channel<BackpressureWrapper<TResponse>> channel, 
         CancellationToken cancellationToken)
     {
-        var currentBufferEstimate = session.ItemsProduced - session.ItemsConsumed;
-        
-        // Decide whether to drop based on buffer pressure and configuration
-        var shouldDrop = currentBufferEstimate >= session.MaxBufferSize;
-        
-        if (shouldDrop)
+        if (BufferedItems(session) >= session.MaxBufferSize)
         {
-            // Implement drop preference logic
-            if (_options.PreferNewerItems)
+            if (!_options.PreferNewerItems)
             {
-                // Drop this item (older items in buffer are preserved)
-                _logger.LogDebug("Dropping current item for session {SessionId} - preferring newer items in buffer", session.SessionId);
+                _logger.LogDebug("Buffer full for session {SessionId}: dropping the incoming item, keeping the buffered ones", session.SessionId);
                 return false;
             }
-            else
+
+            // Keep the newest data: take the oldest waiting item out of the buffer so the incoming one fits. If the
+            // consumer took it first there is room anyway.
+            if (channel.Reader.TryRead(out _))
             {
-                // Try to make room by dropping older items (this is conceptual - actual implementation would need buffer access)
-                _logger.LogDebug("Attempting to drop older items for session {SessionId} - preferring current item", session.SessionId);
-                // For simplicity, we'll still drop the current item in this implementation
-                return false;
+                session.ItemsEvicted++;
+                session.ItemsDropped++;
+                _logger.LogDebug("Buffer full for session {SessionId}: dropped the oldest buffered item to keep the incoming one", session.SessionId);
             }
         }
         
-        // Not dropping - send the item through
-        var wrapper = new BackpressureWrapper<TResponse>
-        {
-            Item = item,
-            ProducedAt = DateTime.UtcNow,
-            SequenceNumber = session.ItemsProduced,
-            BackpressureApplied = true
-        };
+        var wrapper = new BackpressureWrapper<TResponse>(item, UtcNow);
         
-        await writer.WriteAsync(wrapper, cancellationToken).ConfigureAwait(false);
+        await channel.Writer.WriteAsync(wrapper, cancellationToken).ConfigureAwait(false);
         return true;
     }
     
@@ -365,7 +410,7 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
         ChannelWriter<BackpressureWrapper<TResponse>> writer, 
         CancellationToken cancellationToken)
     {
-        var currentBufferEstimate = session.ItemsProduced - session.ItemsConsumed;
+        var currentBufferEstimate = BufferedItems(session);
         
         // Calculate delay based on buffer pressure
         // More pressure = longer delay, up to the maximum configured delay
@@ -377,19 +422,12 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
             _logger.LogDebug("Applying throttle delay of {DelayMs}ms for session {SessionId} (buffer pressure: {Pressure:P1})",
                 delayMs, session.SessionId, bufferPressure);
             
-            await Task.Delay(delayMs, cancellationToken);
+            await Task.Delay(TimeSpan.FromMilliseconds(delayMs), _timeProvider, cancellationToken);
             session.TotalThrottleDelay += TimeSpan.FromMilliseconds(delayMs);
         }
         
         // After delay, send the item through
-        var wrapper = new BackpressureWrapper<TResponse>
-        {
-            Item = item,
-            ProducedAt = DateTime.UtcNow,
-            SequenceNumber = session.ItemsProduced,
-            BackpressureApplied = true,
-            ThrottleDelayApplied = TimeSpan.FromMilliseconds(delayMs)
-        };
+        var wrapper = new BackpressureWrapper<TResponse>(item, UtcNow);
         
         await writer.WriteAsync(wrapper, cancellationToken).ConfigureAwait(false);
         return true;
@@ -413,21 +451,15 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
         {
             _logger.LogDebug("Sampling: skipping item {SequenceNumber} for session {SessionId} (rate: 1/{SampleRate})",
                 session.ItemsProduced, session.SessionId, _options.SampleRate);
-            session.ItemsSampled++;
+            session.ItemsSkippedBySampling++;
             return false; // Item not processed
         }
         
         // This item is part of the sample - process it
-        var wrapper = new BackpressureWrapper<TResponse>
-        {
-            Item = item,
-            ProducedAt = DateTime.UtcNow,
-            SequenceNumber = session.ItemsProduced,
-            BackpressureApplied = true,
-            WasSampled = true
-        };
+        var wrapper = new BackpressureWrapper<TResponse>(item, UtcNow);
         
         await writer.WriteAsync(wrapper, cancellationToken).ConfigureAwait(false);
+        session.ItemsSampled++;
         return true;
     }
     
@@ -442,35 +474,29 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
         ChannelWriter<BackpressureWrapper<TResponse>> writer, 
         CancellationToken cancellationToken)
     {
-        // Wait until buffer pressure reduces significantly
-        var startTime = DateTime.UtcNow;
+        // Wait until the consumer has drained the buffer down to the low watermark (the same level that
+        // relieves backpressure), so a low watermark of 0 means "until the buffer is empty"
+        var startTime = UtcNow;
         
-        while (session.ItemsProduced - session.ItemsConsumed >= session.LowWaterMark)
+        while (BufferedItems(session) > session.LowWaterMark)
         {
             _logger.LogDebug("Blocking producer for session {SessionId} - waiting for consumer to catch up", session.SessionId);
             
-            await Task.Delay(100, cancellationToken); // Check every 100ms
+            await Task.Delay(BlockPollInterval, _timeProvider, cancellationToken); // Check every 100ms
             
             // Safety timeout to prevent infinite blocking
-            if (DateTime.UtcNow - startTime > TimeSpan.FromSeconds(30))
+            if (UtcNow - startTime > BlockTimeout)
             {
                 _logger.LogWarning("Block strategy timeout for session {SessionId} - proceeding anyway", session.SessionId);
                 break;
             }
         }
         
-        var blockDuration = DateTime.UtcNow - startTime;
+        var blockDuration = UtcNow - startTime;
         session.TotalBlockTime += blockDuration;
         
         // After blocking period, send the item through
-        var wrapper = new BackpressureWrapper<TResponse>
-        {
-            Item = item,
-            ProducedAt = DateTime.UtcNow,
-            SequenceNumber = session.ItemsProduced,
-            BackpressureApplied = true,
-            BlockDelayApplied = blockDuration
-        };
+        var wrapper = new BackpressureWrapper<TResponse>(item, UtcNow);
         
         await writer.WriteAsync(wrapper, cancellationToken).ConfigureAwait(false);
         return true;
@@ -482,7 +508,7 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
     /// </summary>
     private async Task PerformPeriodicMonitoringAsync(BackpressureSession session)
     {
-        var now = DateTime.UtcNow;
+        var now = UtcNow;
         
         // Only perform detailed monitoring every few seconds to avoid overhead
         if ((now - session.LastMonitoringCheck).TotalSeconds < 5)
@@ -492,11 +518,7 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
         
         session.LastMonitoringCheck = now;
         
-        // Calculate current rates
-        var timeWindow = TimeSpan.FromSeconds(_options.MeasurementWindowSeconds);
-        var windowStart = now - timeWindow;
-        
-        // Estimate current rates (in a real implementation, you'd track these more precisely)
+        // Average rates since the stream started
         var recentDuration = now - session.StartTime;
         var producerRate = recentDuration.TotalSeconds > 0 ? session.ItemsProduced / recentDuration.TotalSeconds : 0;
         var consumerRate = recentDuration.TotalSeconds > 0 ? session.ItemsConsumed / recentDuration.TotalSeconds : 0;
@@ -504,7 +526,7 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
         // Log current status if detailed metrics are enabled
         if (_options.CollectDetailedMetrics)
         {
-            var currentBuffer = session.ItemsProduced - session.ItemsConsumed;
+            var currentBuffer = BufferedItems(session);
             var bufferUtilization = (double)currentBuffer / session.MaxBufferSize;
             
             _logger.LogDebug("Backpressure monitoring for session {SessionId}: " +
@@ -545,9 +567,9 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
     /// </summary>
     private BackpressureMetrics CreateBackpressureMetrics(BackpressureSession session)
     {
-        var now = DateTime.UtcNow;
+        var now = UtcNow;
         var duration = now - session.StartTime;
-        var currentBuffer = (int)(session.ItemsProduced - session.ItemsConsumed);
+        var currentBuffer = (int)BufferedItems(session);
         
         var producerRate = duration.TotalSeconds > 0 ? session.ItemsProduced / duration.TotalSeconds : 0;
         var consumerRate = duration.TotalSeconds > 0 ? session.ItemsConsumed / duration.TotalSeconds : 0;
@@ -563,13 +585,14 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
             ProducerRate = producerRate,
             ConsumerRate = consumerRate,
             BackpressureDuration = backpressureDuration,
-            MemoryUsage = GC.GetTotalMemory(false),
+            MemoryUsage = _gc.GetTotalMemory(false),
             CustomMetrics = new Dictionary<string, object>
             {
                 ["SessionId"] = session.SessionId,
                 ["Strategy"] = session.Strategy.ToString(),
                 ["ItemsDropped"] = session.ItemsDropped,
                 ["ItemsSampled"] = session.ItemsSampled,
+                ["ItemsSkippedBySampling"] = session.ItemsSkippedBySampling,
                 ["TotalThrottleDelay"] = session.TotalThrottleDelay,
                 ["TotalBlockTime"] = session.TotalBlockTime
             }
@@ -585,11 +608,12 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
         {
             SessionId = session.SessionId,
             Strategy = session.Strategy.ToString(),
-            TotalDurationSeconds = (DateTime.UtcNow - session.StartTime).TotalSeconds,
+            TotalDurationSeconds = (UtcNow - session.StartTime).TotalSeconds,
             ItemsProduced = session.ItemsProduced,
             ItemsConsumed = session.ItemsConsumed,
             ItemsDropped = session.ItemsDropped,
             ItemsSampled = session.ItemsSampled,
+            ItemsSkippedBySampling = session.ItemsSkippedBySampling,
             BackpressureActiveTime = session.TotalBackpressureTime.TotalSeconds,
             TotalThrottleDelay = session.TotalThrottleDelay.TotalSeconds,
             TotalBlockTime = session.TotalBlockTime.TotalSeconds,
@@ -614,7 +638,7 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
             Strategy = session.Strategy.ToString(),
             Summary = new
             {
-                TotalDurationMinutes = (DateTime.UtcNow - session.StartTime).TotalMinutes,
+                TotalDurationMinutes = (UtcNow - session.StartTime).TotalMinutes,
                 ItemsProduced = session.ItemsProduced,
                 ItemsConsumed = session.ItemsConsumed,
                 SuccessRate = session.ItemsProduced > 0 ? (double)session.ItemsConsumed / session.ItemsProduced : 0,
@@ -625,8 +649,8 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
             {
                 AverageLatencyMs = session.ItemsConsumed > 0 ? session.TotalLatency.TotalMilliseconds / session.ItemsConsumed : 0,
                 MaxLatencyMs = session.MaxLatency.TotalMilliseconds,
-                BackpressureActivePercentage = (DateTime.UtcNow - session.StartTime).TotalSeconds > 0 ? 
-                    session.TotalBackpressureTime.TotalSeconds / (DateTime.UtcNow - session.StartTime).TotalSeconds * 100 : 0
+                BackpressureActivePercentage = (UtcNow - session.StartTime).TotalSeconds > 0 ? 
+                    session.TotalBackpressureTime.TotalSeconds / (UtcNow - session.StartTime).TotalSeconds * 100 : 0
             } : null
         };
         
@@ -664,7 +688,7 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
         }
         
         // Reward stability (less time in backpressure mode is better)
-        var totalDuration = (DateTime.UtcNow - session.StartTime).TotalSeconds;
+        var totalDuration = (UtcNow - session.StartTime).TotalSeconds;
         if (!(totalDuration > 0)) return Math.Max(0, score);
         var backpressurePercentage = session.TotalBackpressureTime.TotalSeconds / totalDuration;
         if (backpressurePercentage > 0.5) // More than 50% of time in backpressure
@@ -700,6 +724,7 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
             BackpressureStrategy.Sample => new
             {
                 ItemsSampled = session.ItemsSampled,
+                ItemsSkippedBySampling = session.ItemsSkippedBySampling,
                 SampleRate = _options.SampleRate,
                 EffectiveSamplePercentage = session.ItemsProduced > 0 ? (double)session.ItemsSampled / session.ItemsProduced : 0
             },
@@ -716,21 +741,8 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
     }
 }
 
-/// <summary>
-/// Wrapper class that carries additional metadata about items flowing through the backpressure system.
-/// This is like attaching a "receipt" to each order in our restaurant that tracks when it was created
-/// and what processing it has undergone.
-/// </summary>
-internal class BackpressureWrapper<T>
-{
-    public T Item { get; set; } = default!;
-    public DateTime ProducedAt { get; set; }
-    public long SequenceNumber { get; set; }
-    public bool BackpressureApplied { get; set; }
-    public bool WasSampled { get; set; }
-    public TimeSpan? ThrottleDelayApplied { get; set; }
-    public TimeSpan? BlockDelayApplied { get; set; }
-}
+/// <summary>An item in the backpressure buffer and when it was produced (for latency metrics).</summary>
+internal readonly record struct BackpressureWrapper<T>(T Item, DateTime ProducedAt);
 
 /// <summary>
 /// Tracks the state and metrics for a single backpressure management session.
@@ -750,6 +762,11 @@ internal class BackpressureSession
     public long ItemsProduced { get; set; }
     public DateTime LastProducerActivity { get; set; }
     
+    // Items handed to the buffer (produced minus dropped/skipped; the item being decided on is not included)
+    public long ItemsWritten { get; set; }
+    // Buffered items the Drop strategy took back out (PreferNewerItems); also counted in ItemsDropped
+    public long ItemsEvicted { get; set; }
+    
     // Consumption metrics  
     public long ItemsConsumed { get; set; }
     public DateTime LastConsumerActivity { get; set; }
@@ -762,7 +779,10 @@ internal class BackpressureSession
     
     // Strategy-specific metrics
     public long ItemsDropped { get; set; }
+    // Items kept (delivered) by the Sample strategy while backpressure was active
     public long ItemsSampled { get; set; }
+    // Items discarded by the Sample strategy; also counted in ItemsDropped
+    public long ItemsSkippedBySampling { get; set; }
     public TimeSpan TotalThrottleDelay { get; set; }
     public TimeSpan TotalBlockTime { get; set; }
     

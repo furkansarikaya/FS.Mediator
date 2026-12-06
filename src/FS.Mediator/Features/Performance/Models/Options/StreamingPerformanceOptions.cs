@@ -1,3 +1,4 @@
+using FS.Mediator.Internal;
 namespace FS.Mediator.Features.Performance.Models.Options;
 
 /// <summary>
@@ -56,12 +57,20 @@ public class StreamingPerformanceOptions
     public int TotalDurationWarningMs { get; set; } = 300_000; // 5 minutes
     
     /// <summary>
-    /// Gets or sets whether to collect detailed memory usage metrics during streaming.
-    /// This can help identify memory leaks or excessive memory usage in stream processing.
-    /// Default is false (disabled due to performance overhead).
-    /// 
-    /// Enable this only when investigating specific performance issues, as it adds
-    /// measurement overhead to every stream operation.
+    /// Throws when a threshold is negative (or NaN): a negative <see cref="TimeToFirstItemWarningMs"/> or
+    /// <see cref="TotalDurationWarningMs"/> would warn on every stream, a negative or NaN
+    /// <see cref="MinimumThroughputItemsPerSecond"/> could never warn, and a negative
+    /// <see cref="ThroughputCheckIntervalSeconds"/> is meaningless (0 = check on every item).
     /// </summary>
-    public bool CollectMemoryMetrics { get; set; } = false;
+    internal void Validate()
+    {
+        OptionGuard.AtLeast(TimeToFirstItemWarningMs, 0, nameof(TimeToFirstItemWarningMs),
+            "Streaming performance TimeToFirstItemWarningMs must be zero or greater.");
+        OptionGuard.NotNegative(MinimumThroughputItemsPerSecond, nameof(MinimumThroughputItemsPerSecond),
+            "Streaming performance MinimumThroughputItemsPerSecond must be zero or greater.");
+        OptionGuard.AtLeast(ThroughputCheckIntervalSeconds, 0, nameof(ThroughputCheckIntervalSeconds),
+            "Streaming performance ThroughputCheckIntervalSeconds must be zero (check on every item) or greater.");
+        OptionGuard.AtLeast(TotalDurationWarningMs, 0, nameof(TotalDurationWarningMs),
+            "Streaming performance TotalDurationWarningMs must be zero or greater.");
+    }
 }

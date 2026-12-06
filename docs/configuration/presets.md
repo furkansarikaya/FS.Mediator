@@ -1,133 +1,95 @@
-# Configuration Presets Guide
+# Presets
 
-## Backpressure Presets
+A preset is a shortcut for a set of option values. Every preset overload calls the `Action<TOptions>` overload of the
+same method with the values below; options not listed keep their [defaults](../api-reference/configuration.md).
+Presets are a starting point: when one value does not fit, copy the row into a configure lambda and change it.
 
-```mermaid
-flowchart TD
-    A[Preset] --> B[Strategy]
-    A --> C[Buffer Size]
-    A --> D[Watermarks]
-    B --> E[Drop/Throttle/Sample]
-    C --> F[Performance Impact]
-    D --> G[Memory Usage]
-```
+## RetryPreset
 
-### Available Presets
+`services.AddRetryBehavior(RetryPreset.Database)` — namespace `FS.Mediator.Features.Retry.Models.Enums`
 
-#### RealTime
-```csharp
-services.AddMediator(cfg => {
-    cfg.AddStreamingBackpressureBehavior(BackpressurePreset.RealTime);
-});
-```
-- **Strategy**: Throttle with Drop fallback
-- **Buffer Size**: 1,000 items
-- **Watermarks**: 80%/50%
-- **Use Case**: Low-latency streaming (chat, notifications)
+| Preset | `MaxRetryAttempts` | `InitialDelay` | `Strategy` | `MaxTotalRetryTime` | `ShouldRetryPredicate` |
+|---|---|---|---|---|---|
+| `Conservative` | 2 | 500 ms | `FixedDelay` | 10 s | default |
+| `Aggressive` | 5 | 200 ms | `ExponentialBackoffWithJitter` | 2 min | default |
+| `Database` | 3 | 1 s | `ExponentialBackoff` | 30 s | type name contains `Timeout` or `Connection`; type name or message contains "deadlock" (any case); or the message contains "timeout" (any case) |
+| `HttpApi` | 4 | 750 ms | `ExponentialBackoffWithJitter` | 45 s | `HttpRequestException`, `TimeoutException` (including `MediatorTimeoutException`), `TaskCanceledException`, `SocketException`, or the message contains "timeout", "503" or "502" |
 
-#### DataProcessing
-```csharp
-services.AddMediator(cfg => {
-    cfg.AddStreamingBackpressureBehavior(BackpressurePreset.DataProcessing);
-});
-```
-- **Strategy**: Buffer with Sample fallback
-- **Buffer Size**: 10,000 items
-- **Watermarks**: 90%/60%
-- **Use Case**: Batch data processing (ETL, analytics)
+The default predicate is described in [Retry](../resilience/retry-patterns.md#which-exceptions-are-retried).
 
-## Health Check Presets
+There is no preset overload for `AddStreamingRetryBehavior`.
 
-```mermaid
-flowchart LR
-    A[Preset] --> B[Check Interval]
-    A --> C[Stall Detection]
-    A --> D[Memory Thresholds]
-```
+## CircuitBreakerPreset
 
-### Available Presets
+`services.AddCircuitBreakerBehavior(CircuitBreakerPreset.Balanced)` — namespace
+`FS.Mediator.Features.CircuitBreaker.Models.Enums`
 
-#### HighPerformance
-```csharp
-services.AddMediator(cfg => {
-    cfg.AddStreamingHealthCheckBehavior(HealthCheckPreset.HighPerformance);
-});
-```
-- **Check Interval**: 5 seconds
-- **Stall Detection**: 10 seconds
-- **Memory Threshold**: 500MB
+| Preset | `FailureThresholdPercentage` | `MinimumThroughput` | `SamplingDuration` | `DurationOfBreak` | `TrialRequestCount` | `ShouldCountAsFailure` |
+|---|---|---|---|---|---|---|
+| `Sensitive` | 30 | 3 | 30 s | 15 s | 2 | all exceptions |
+| `Balanced` | 50 | 5 | 60 s | 30 s | 3 | all exceptions |
+| `Resilient` | 70 | 10 | 2 min | 1 min | 5 | all exceptions |
+| `Database` | 40 | 5 | 1 min | 45 s | 2 | not `ArgumentException`, and the type name contains neither `Business` nor `Validation` |
+| `ExternalApi` | 60 | 8 | 3 min | 60 s | 3 | the message contains none of "400", "401", "403", "404" |
 
-#### LongRunning
-```csharp
-services.AddMediator(cfg => {
-    cfg.AddStreamingHealthCheckBehavior(HealthCheckPreset.LongRunning);
-});
-```
-- **Check Interval**: 60 seconds
-- **Stall Detection**: 5 minutes
-- **Memory Threshold**: 2GB
+There is no preset overload for `AddStreamingCircuitBreakerBehavior`.
 
-## Timeout Presets
+## TimeoutPreset
 
-```mermaid
-flowchart LR
-    A[TimeoutPreset] --> B[Duration]
-    A --> C[Use Case]
-    B --> D[CancellationToken Deadline]
-```
+`services.AddTimeoutBehavior(TimeoutPreset.Standard)` and `services.AddStreamingTimeoutBehavior(TimeoutPreset.Standard)`
+— namespace `FS.Mediator.Features.Timeout.Models.Enums`
 
-### Available Presets
+| Preset | `DefaultTimeout` |
+|---|---|
+| `QuickResponse` | 5 s |
+| `Standard` | 30 s |
+| `LongRunning` | 2 min |
+| `Batch` | 10 min |
+| `ExternalApi` | 15 s |
 
-#### QuickResponse
-```csharp
-services.AddMediator(cfg => {
-    cfg.AddTimeoutBehavior(TimeoutPreset.QuickResponse);
-});
-```
-- **Duration**: 5 seconds
-- **Use Case**: Fast lookups, cache hits, health checks
+## ResourceManagementPreset
 
-#### ExternalApi
-```csharp
-services.AddMediator(cfg => {
-    cfg.AddTimeoutBehavior(TimeoutPreset.ExternalApi);
-});
-```
-- **Duration**: 15 seconds
-- **Use Case**: Outbound HTTP calls, third-party integrations
+`services.AddResourceManagementBehavior(ResourceManagementPreset.Balanced)` and
+`services.AddStreamingResourceManagementBehavior(...)` (same values) — namespace
+`FS.Mediator.Features.ResourceManagement.Models.Enums`
 
-#### Standard
-```csharp
-services.AddMediator(cfg => {
-    cfg.AddTimeoutBehavior(TimeoutPreset.Standard);
-});
-```
-- **Duration**: 30 seconds
-- **Use Case**: General-purpose requests (default)
+| Preset | `MaxMemoryThresholdBytes` | `MemoryGrowthRateThresholdBytesPerSecond` | `AutoTriggerGarbageCollection` | `ForceFullGarbageCollection` | `MonitoringIntervalSeconds` | `CleanupStrategy` | `CollectDetailedMemoryStats` |
+|---|---|---|---|---|---|---|---|
+| `MemoryConstrained` | 256 MB | 5 MB/s | true | true | 15 | `Aggressive` | false |
+| `HighPerformance` | 1 GB | 50 MB/s | false | false | 60 | `Conservative` | false |
+| `Balanced` | 512 MB | 10 MB/s | true | false | 30 | `Balanced` | false |
+| `Development` | 2 GB | 100 MB/s | false | false | 10 | `Conservative` | true |
 
-#### LongRunning
-```csharp
-services.AddMediator(cfg => {
-    cfg.AddTimeoutBehavior(TimeoutPreset.LongRunning);
-});
-```
-- **Duration**: 2 minutes
-- **Use Case**: Report generation, complex aggregations
+(MB and GB are decimal here: 256 MB = 256,000,000 bytes.)
 
-#### Batch
-```csharp
-services.AddMediator(cfg => {
-    cfg.AddTimeoutBehavior(TimeoutPreset.Batch);
-});
-```
-- **Duration**: 10 minutes
-- **Use Case**: Bulk imports, batch processing jobs
+## BackpressurePreset
 
-## Related Documentation
-- [Streaming Guide](../api-reference/streaming.md)
-- [Custom Behaviors](custom-behaviors.md)
-- [Interceptor Guide](interceptors.md)
-- [Timeout Guide](timeout.md)
-- [Validation Guide](validation.md)
-- [Exception Handling Guide](exception-handling.md)
-- [Pre/Post Processor Guide](processors.md)
+`services.AddStreamingBackpressureBehavior(BackpressurePreset.NoDataLoss)` — namespace
+`FS.Mediator.Features.Backpressure.Models.Enums`
+
+| Preset | `Strategy` | `MaxBufferSize` | `HighWaterMarkThreshold` | `LowWaterMarkThreshold` | Other |
+|---|---|---|---|---|---|
+| `NoDataLoss` | `Throttle` | 50,000 | 0.9 | 0.3 | `MaxThrottleDelayMs` = 5000 |
+| `HighThroughput` | `Drop` | 10,000 | 0.7 | 0.3 | `PreferNewerItems` = true (drops the oldest buffered item) |
+| `MemoryConstrained` | `Sample` | 1,000 | 0.5 | 0.2 | `SampleRate` = 2, `CollectDetailedMetrics` = false |
+| `RealTime` | `Drop` | 5,000 | 0.6 | 0.2 | `PreferNewerItems` = true (drops the oldest buffered item) |
+| `Analytics` | `Sample` | 25,000 | 0.8 | 0.4 | `SampleRate` = 10 |
+| `Balanced` | `Buffer` | 10,000 | 0.8 | 0.5 | — |
+
+## HealthCheckPreset
+
+`services.AddStreamingHealthCheckBehavior(HealthCheckPreset.DataProcessing)` — namespace
+`FS.Mediator.Features.HealthChecking.Models.Enums`
+
+| Preset | `HealthCheckIntervalSeconds` | `StallDetectionThresholdSeconds` | `MinimumThroughputItemsPerSecond` | `MemoryGrowthThresholdBytes` | `MaximumErrorRate` | `AutoTriggerGarbageCollection` | `IncludeDetailedMemoryStats` |
+|---|---|---|---|---|---|---|---|
+| `HighPerformance` | 5 | 10 | 1000 | 50 MB | 0.01 | true | false |
+| `DataProcessing` | 30 | 120 | 50 | 200 MB | 0.05 | false | true |
+| `LongRunning` | 60 | 300 | 10 | 500 MB | 0.1 | false | true |
+| `RealTime` | 2 | 5 | 100 | 25 MB | 0.001 | true | false |
+| `Development` | 10 | 30 | 1 | 100 MB | 0.2 | false | true |
+
+## Packages
+
+`AddStreamingResiliencePackage()` and `AddStreamingPlatinumPackage(...)` register several streaming behaviors with
+fixed values; they are listed in [Streaming behaviors](../streaming/behaviors.md#packages).

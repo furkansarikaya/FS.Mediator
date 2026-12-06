@@ -1,6 +1,7 @@
+using FS.Mediator.Internal;
 using System.Collections.Concurrent;
-using System.Runtime;
 using FS.Mediator.Features.RequestHandling.Core;
+using FS.Mediator.Features.ResourceManagement.Core;
 using FS.Mediator.Features.ResourceManagement.Models;
 using FS.Mediator.Features.ResourceManagement.Models.Enums;
 using FS.Mediator.Features.ResourceManagement.Models.Options;
@@ -12,15 +13,14 @@ namespace FS.Mediator.Features.ResourceManagement.Behaviors;
 /// Pipeline behavior that manages system resources during request processing.
 /// 
 /// Think of this behavior as your application's "resource guardian" - it continuously
-/// monitors memory usage, tracks disposable resources, and takes corrective action
-/// when resource pressure builds up. This is particularly crucial in long-running
+/// monitors memory usage and takes corrective action when resource pressure builds up.
+/// This is particularly crucial in long-running
 /// applications that process many requests over time.
 /// 
 /// The behavior operates on several levels:
 /// 1. **Preventive Monitoring**: Continuously tracks resource usage patterns
 /// 2. **Early Warning**: Detects concerning trends before they become problems  
 /// 3. **Active Management**: Takes corrective action when thresholds are exceeded
-/// 4. **Resource Tracking**: Ensures proper cleanup of disposable resources
 /// 
 /// This is especially valuable in microservice architectures where memory leaks
 /// can cause cascading failures across the entire system.
@@ -29,16 +29,26 @@ namespace FS.Mediator.Features.ResourceManagement.Behaviors;
 /// <typeparam name="TResponse">The type of response returned by the request</typeparam>
 public class ResourceManagementBehavior<TRequest, TResponse>(
     ILogger<ResourceManagementBehavior<TRequest, TResponse>> logger,
-    ResourceManagementOptions options) : IPipelineBehavior<TRequest, TResponse>
+    ResourceManagementOptions options,
+    TimeProvider? timeProvider = null,
+    IGarbageCollector? garbageCollector = null) : IPipelineBehavior<TRequest, TResponse>
     where TRequest : notnull
 {
     private readonly ILogger<ResourceManagementBehavior<TRequest, TResponse>> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-    private readonly ResourceManagementOptions _options = options ?? throw new ArgumentNullException(nameof(options));
+    private readonly ResourceManagementOptions _options = OptionGuard.Validated(options, static o => o.Validate());
     
     // Static monitoring state shared across all instances to track global resource usage
     private static readonly ConcurrentDictionary<string, ResourceMonitoringSession> ActiveSessions = new();
-    private static readonly object GlobalMonitoringLock = new();
-    private static DateTime LastGlobalCleanup = DateTime.UtcNow;
+    private static readonly Lock GlobalMonitoringLock = new();
+    // Null until the first resource check starts the maintenance clock
+    private static DateTime? LastGlobalCleanup;
+
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+    private readonly IGarbageCollector _gc = garbageCollector ?? SystemGarbageCollector.Instance;
+
+    private DateTime UtcNow => _timeProvider.GetUtcNow().UtcDateTime;
+
+    private Task DelayAsync(int milliseconds) => Task.Delay(TimeSpan.FromMilliseconds(milliseconds), _timeProvider);
     
     /// <inheritdoc />
     public async Task<TResponse> HandleAsync(TRequest request, RequestHandlerDelegate<TResponse> next, CancellationToken cancellationToken = default)
@@ -51,11 +61,8 @@ public class ResourceManagementBehavior<TRequest, TResponse>(
         {
             SessionId = sessionId,
             RequestType = typeof(TRequest),
-            StartTime = DateTime.UtcNow,
-            StartMemoryUsage = GC.GetTotalMemory(false),
-            TrackedDisposables = _options.EnableDisposableResourceTracking 
-                ? new ConcurrentBag<WeakReference>() 
-                : null
+            StartTime = UtcNow,
+            StartMemoryUsage = _gc.GetTotalMemory(false)
         };
         
         ActiveSessions[sessionId] = session;
@@ -88,8 +95,7 @@ public class ResourceManagementBehavior<TRequest, TResponse>(
         }
         finally
         {
-            // Always clean up the monitoring session and any tracked resources
-            await CleanupSessionAsync(session);
+            // Always end the monitoring session
             ActiveSessions.TryRemove(sessionId, out _);
         }
     }
@@ -100,9 +106,9 @@ public class ResourceManagementBehavior<TRequest, TResponse>(
     /// </summary>
     private async Task PerformResourceCheckAsync(ResourceMonitoringSession session, string checkpointName)
     {
-        var currentMemory = GC.GetTotalMemory(false);
+        var currentMemory = _gc.GetTotalMemory(false);
         var memoryGrowth = currentMemory - session.StartMemoryUsage;
-        var timeElapsed = DateTime.UtcNow - session.StartTime;
+        var timeElapsed = UtcNow - session.StartTime;
         var growthRate = timeElapsed.TotalSeconds > 0 ? memoryGrowth / timeElapsed.TotalSeconds : 0;
         
         // Update session metrics
@@ -138,20 +144,19 @@ public class ResourceManagementBehavior<TRequest, TResponse>(
     /// </summary>
     private async Task HandleResourcePressureAsync(ResourceMonitoringSession session)
     {
-        var pressureContext = new ResourcePressureContext
+        var pressureContext = new ResourcePressureContext(_timeProvider)
         {
             CurrentMemoryUsage = session.CurrentMemoryUsage,
             BaselineMemoryUsage = session.StartMemoryUsage,
             MemoryGrowthRate = session.MemoryGrowthRate,
             GarbageCollectionCount = GetTotalGcCount(),
-            CurrentRequestType = session.RequestType,
-            PressureDetectedAt = DateTime.UtcNow
+            CurrentRequestType = session.RequestType
         };
         
         // Add session-specific properties to the context
         pressureContext.Properties["SessionId"] = session.SessionId;
         pressureContext.Properties["Checkpoint"] = session.LastCheckpoint;
-        pressureContext.Properties["RequestDuration"] = DateTime.UtcNow - session.StartTime;
+        pressureContext.Properties["RequestDuration"] = UtcNow - session.StartTime;
         
         _logger.LogInformation("Applying {Strategy} cleanup strategy for session {SessionId}",
             _options.CleanupStrategy, session.SessionId);
@@ -187,9 +192,9 @@ public class ResourceManagementBehavior<TRequest, TResponse>(
         }
         
         // Wait a moment for cleanup effects to take place, then log results
-        await Task.Delay(100);
+        await DelayAsync(100);
         
-        var memoryAfterCleanup = GC.GetTotalMemory(false);
+        var memoryAfterCleanup = _gc.GetTotalMemory(false);
         var memoryReclaimed = session.CurrentMemoryUsage - memoryAfterCleanup;
         
         _logger.LogInformation("Resource cleanup completed for session {SessionId}. Memory reclaimed: {ReclaimedMB}MB",
@@ -205,12 +210,12 @@ public class ResourceManagementBehavior<TRequest, TResponse>(
         // Suggest garbage collection if automatic triggering is enabled
         if (_options.AutoTriggerGarbageCollection)
         {
-            GC.Collect(0); // Only collect generation 0 (young objects)
-            await Task.Delay(50); // Give GC time to work
+            _gc.Collect(0); // Only collect generation 0 (young objects)
+            await DelayAsync(50); // Give GC time to work
         }
         
         // Clean up any finalized objects
-        GC.WaitForPendingFinalizers();
+        _gc.WaitForPendingFinalizers();
         
         _logger.LogDebug("Conservative cleanup applied - generation 0 GC and finalizer cleanup");
     }
@@ -227,13 +232,13 @@ public class ResourceManagementBehavior<TRequest, TResponse>(
         if (_options.AutoTriggerGarbageCollection)
         {
             // Collect generations 0 and 1
-            GC.Collect(1);
-            await Task.Delay(100);
+            _gc.Collect(1);
+            await DelayAsync(100);
             
             // Try to compact the large object heap if possible
             if (_options.ForceFullGarbageCollection)
             {
-                GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+                _gc.RequestLargeObjectHeapCompaction();
             }
         }
         
@@ -252,67 +257,14 @@ public class ResourceManagementBehavior<TRequest, TResponse>(
         if (_options.AutoTriggerGarbageCollection)
         {
             // Full garbage collection across all generations
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
-            GC.Collect(); // Second pass to clean up anything freed by finalizers
+            _gc.Collect();
+            _gc.WaitForPendingFinalizers();
+            _gc.Collect(); // Second pass to clean up anything freed by finalizers
             
-            await Task.Delay(200); // Give more time for aggressive cleanup
+            await DelayAsync(200); // Give more time for aggressive cleanup
         }
-        
-        // Force cleanup of tracked disposable resources
-        await CleanupAbandonedDisposablesAsync();
-        
-        _logger.LogDebug("Aggressive cleanup applied - full GC with disposable resource cleanup");
-    }
-    
-    /// <summary>
-    /// Cleans up disposable resources that may have been abandoned by request handlers.
-    /// This helps prevent resource leaks from handlers that forget to dispose resources properly.
-    /// </summary>
-    private async Task CleanupAbandonedDisposablesAsync()
-    {
-        if (!_options.EnableDisposableResourceTracking) return;
-        
-        var cleanupCount = 0;
-        
-        // Check all active sessions for abandoned disposables
-        foreach (var session in ActiveSessions.Values)
-        {
-            if (session.TrackedDisposables == null) continue;
-            
-            var disposablesToCleanup = new List<IDisposable>();
-            
-            // Collect disposables that are still alive but may be abandoned
-            foreach (var weakRef in session.TrackedDisposables)
-            {
-                if (weakRef.Target is IDisposable disposable && weakRef.IsAlive)
-                {
-                    disposablesToCleanup.Add(disposable);
-                }
-            }
-            
-            // Dispose abandoned resources
-            foreach (var disposable in disposablesToCleanup)
-            {
-                try
-                {
-                    disposable.Dispose();
-                    cleanupCount++;
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "Failed to dispose abandoned resource of type {ResourceType} in session {SessionId}",
-                        disposable.GetType().Name, session.SessionId);
-                }
-            }
-        }
-        
-        if (cleanupCount > 0)
-        {
-            _logger.LogInformation("Cleaned up {CleanupCount} abandoned disposable resources", cleanupCount);
-        }
-        
-        await Task.CompletedTask;
+
+        _logger.LogDebug("Aggressive cleanup applied - full GC when automatic collection is enabled");
     }
     
     /// <summary>
@@ -321,26 +273,23 @@ public class ResourceManagementBehavior<TRequest, TResponse>(
     /// </summary>
     private async Task PerformGlobalMaintenanceIfNeededAsync()
     {
-        // Check if enough time has passed since the last global cleanup
-        if (DateTime.UtcNow - LastGlobalCleanup < TimeSpan.FromSeconds(_options.MonitoringIntervalSeconds))
-        {
-            return;
-        }
+        var now = UtcNow;
         
+        // Check (and claim) the maintenance slot atomically: only one caller per interval performs maintenance
         lock (GlobalMonitoringLock)
         {
-            // Double-check inside the lock
-            if (DateTime.UtcNow - LastGlobalCleanup < TimeSpan.FromSeconds(_options.MonitoringIntervalSeconds))
+            LastGlobalCleanup ??= now;
+            if (now - LastGlobalCleanup.Value < TimeSpan.FromSeconds(_options.MonitoringIntervalSeconds))
             {
                 return;
             }
             
-            LastGlobalCleanup = DateTime.UtcNow;
+            LastGlobalCleanup = now;
         }
         
         // Clean up completed sessions
         var completedSessions = ActiveSessions.Where(kvp => 
-            DateTime.UtcNow - kvp.Value.StartTime > TimeSpan.FromMinutes(10)).ToList();
+            now - kvp.Value.StartTime > TimeSpan.FromMinutes(10)).ToList();
         
         foreach (var (sessionId, _) in completedSessions)
         {
@@ -348,48 +297,11 @@ public class ResourceManagementBehavior<TRequest, TResponse>(
         }
         
         // Log global resource statistics
-        var totalMemory = GC.GetTotalMemory(false);
+        var totalMemory = _gc.GetTotalMemory(false);
         var activeSessions = ActiveSessions.Count;
         
         _logger.LogDebug("Global maintenance performed: {TotalMemoryMB}MB total memory, {ActiveSessions} active sessions, {CompletedSessions} sessions cleaned up",
             totalMemory / 1_000_000, activeSessions, completedSessions.Count);
-        
-        await Task.CompletedTask;
-    }
-    
-    /// <summary>
-    /// Cleans up a specific monitoring session and its tracked resources.
-    /// This ensures proper resource cleanup when request processing completes.
-    /// </summary>
-    private async Task CleanupSessionAsync(ResourceMonitoringSession session)
-    {
-        if (session.TrackedDisposables == null) return;
-        
-        var cleanupCount = 0;
-        
-        // Dispose any remaining tracked resources
-        foreach (var weakRef in session.TrackedDisposables)
-        {
-            if (weakRef.Target is IDisposable disposable && weakRef.IsAlive)
-            {
-                try
-                {
-                    disposable.Dispose();
-                    cleanupCount++;
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "Failed to dispose tracked resource of type {ResourceType} during session cleanup {SessionId}",
-                        disposable.GetType().Name, session.SessionId);
-                }
-            }
-        }
-        
-        if (cleanupCount > 0)
-        {
-            _logger.LogDebug("Session cleanup completed for {SessionId}: disposed {CleanupCount} tracked resources",
-                session.SessionId, cleanupCount);
-        }
         
         await Task.CompletedTask;
     }
@@ -402,14 +314,14 @@ public class ResourceManagementBehavior<TRequest, TResponse>(
     {
         var memoryInfo = new
         {
-            TotalMemoryMB = GC.GetTotalMemory(false) / 1_000_000,
-            TotalMemoryWithGCMB = GC.GetTotalMemory(true) / 1_000_000,
-            Gen0Collections = GC.CollectionCount(0),
-            Gen1Collections = GC.CollectionCount(1),
-            Gen2Collections = GC.CollectionCount(2),
+            TotalMemoryMB = _gc.GetTotalMemory(false) / 1_000_000,
+            TotalMemoryWithGCMB = _gc.GetTotalMemory(true) / 1_000_000,
+            Gen0Collections = _gc.CollectionCount(0),
+            Gen1Collections = _gc.CollectionCount(1),
+            Gen2Collections = _gc.CollectionCount(2),
             WorkingSetMB = Environment.WorkingSet / 1_000_000,
             SessionMemoryGrowthMB = (session.CurrentMemoryUsage - session.StartMemoryUsage) / 1_000_000,
-            SessionDurationSeconds = (DateTime.UtcNow - session.StartTime).TotalSeconds,
+            SessionDurationSeconds = (UtcNow - session.StartTime).TotalSeconds,
             ActiveSessionsCount = ActiveSessions.Count
         };
         
@@ -423,9 +335,9 @@ public class ResourceManagementBehavior<TRequest, TResponse>(
     /// Gets the total garbage collection count across all generations.
     /// This provides a single metric for GC activity.
     /// </summary>
-    private static int GetTotalGcCount()
+    private int GetTotalGcCount()
     {
-        return GC.CollectionCount(0) + GC.CollectionCount(1) + GC.CollectionCount(2);
+        return _gc.CollectionCount(0) + _gc.CollectionCount(1) + _gc.CollectionCount(2);
     }
 }
 
@@ -442,5 +354,4 @@ internal class ResourceMonitoringSession
     public long CurrentMemoryUsage { get; set; }
     public double MemoryGrowthRate { get; set; }
     public string LastCheckpoint { get; set; } = string.Empty;
-    public ConcurrentBag<WeakReference>? TrackedDisposables { get; set; }
 }

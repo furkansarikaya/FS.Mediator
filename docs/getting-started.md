@@ -1,75 +1,106 @@
-# Getting Started with FS.Mediator
+# Getting started
 
-```mermaid
-flowchart TD
-    A[Install Package] --> B[Define Request]
-    B --> C[Create Handler]
-    C --> D[Register Services]
-    D --> E[Send Request]
-```
+## Requirements
 
-## Installation
+FS.Mediator 11.x targets `net11.0`. On .NET 10 use FS.Mediator 10.x; see the
+[version table](migration/upgrading.md#version-compatibility).
+
+The package has no NuGet dependencies. It uses `Microsoft.Extensions.DependencyInjection.Abstractions` and
+`Microsoft.Extensions.Logging.Abstractions` from the .NET shared framework, so the host application needs a
+dependency injection container and, for the built-in behaviors, `ILogger<T>` (`services.AddLogging()`; ASP.NET Core
+and the generic host register it for you).
+
+## Install
 
 ```bash
 dotnet add package FS.Mediator
 ```
 
-## Basic Usage
+## 1. Define a request and its handler
 
-### 1. Define a Request
 ```csharp
-public record GetUserById(int Id) : IRequest<User>;
-```
+using FS.Mediator.Features.RequestHandling.Core;
 
-### 2. Create a Handler
-```csharp
-public class GetUserByIdHandler : IRequestHandler<GetUserById, User>
+public record User(int Id, string Name);
+
+public record GetUser(int Id) : IRequest<User>;
+
+public class GetUserHandler : IRequestHandler<GetUser, User>
 {
-    public async Task<User> HandleAsync(GetUserById request, CancellationToken ct)
-    {
-        return await _userRepository.GetByIdAsync(request.Id, ct);
-    }
+    public Task<User> HandleAsync(GetUser request, CancellationToken cancellationToken = default)
+        => Task.FromResult(new User(request.Id, "Ada"));
 }
 ```
 
-### 3. Register Services
+## 2. Register the mediator
+
 ```csharp
-// In Startup.cs or Program.cs
-services.AddFSMediator(typeof(Startup).Assembly);
+using FS.Mediator.Extensions;
+
+builder.Services.AddFSMediator(typeof(Program).Assembly);
 ```
 
-### 4. Send Requests
+`AddFSMediator` registers `IMediator` and scans the given assemblies for handlers, validators, exception handlers,
+processors and interceptors. Called without arguments it scans the calling assembly.
+
+## 3. Send it
+
 ```csharp
-var user = await _mediator.SendAsync(new GetUserById(123));
+public class UsersController(IMediator mediator)
+{
+    public Task<User> Get(int id, CancellationToken ct) => mediator.SendAsync(new GetUser(id), ct);
+}
 ```
 
-## Project Structure
+## 4. Add behaviors when you need them
 
-```mermaid
-flowchart LR
-    A[API/UI Layer] -->|Requests| B[Mediator]
-    B -->|Handles| C[Domain Layer]
-    C -->|Uses| D[Data Layer]
+No behavior is active until you register it. The first one registered is the outermost:
+
+```csharp
+using FS.Mediator.Features.Retry.Models.Enums;
+using FS.Mediator.Features.Timeout.Models.Enums;
+
+builder.Services
+    .AddFSMediator(typeof(Program).Assembly)
+    .AddLoggingBehavior()                         // outermost: sees the final outcome
+    .AddValidationBehavior()                      // rejects invalid requests before any retry
+    .AddRetryBehavior(RetryPreset.Conservative)   // retries the timeout + handler below
+    .AddTimeoutBehavior(TimeoutPreset.ExternalApi); // innermost: 15 s per attempt
 ```
 
-## Next Steps
+## A complete console program
 
-- [Learn Core Concepts](basic-concepts.md)
-- [Explore Examples](examples/)
-- [Configure Behaviors](configuration/behaviors.md)
-- [Add Validation](configuration/validation.md)
-- [Handle Exceptions](configuration/exception-handling.md)
-- [Configure Timeouts](configuration/timeout.md)
-- [Use Pre/Post Processors](configuration/processors.md)
+```csharp
+using FS.Mediator.Extensions;
+using FS.Mediator.Features.RequestHandling.Core;
+using Microsoft.Extensions.DependencyInjection;
 
-## Troubleshooting
+var services = new ServiceCollection();
+services.AddLogging();
+services.AddFSMediator(typeof(Program).Assembly);
 
-1. **Handler Not Found**:
-   - Verify handler registration
-   - Check assembly scanning
+await using var provider = services.BuildServiceProvider();
+using var scope = provider.CreateScope();
+var mediator = scope.ServiceProvider.GetRequiredService<IMediator>();
 
-2. **Dependency Issues**:
-   - Ensure handlers are registered in DI
+var user = await mediator.SendAsync(new GetUser(42));
+Console.WriteLine(user.Name);
 
-3. **Performance Problems**:
-   - Review [Performance Tips](streaming/performance-tips.md)
+public record User(int Id, string Name);
+public record GetUser(int Id) : IRequest<User>;
+
+public class GetUserHandler : IRequestHandler<GetUser, User>
+{
+    public Task<User> HandleAsync(GetUser request, CancellationToken cancellationToken = default)
+        => Task.FromResult(new User(request.Id, "Ada"));
+}
+```
+
+A console project needs the `Microsoft.Extensions.DependencyInjection` and `Microsoft.Extensions.Logging` packages for
+the container itself; web and worker projects already have them.
+
+## Next steps
+
+- [Core concepts](basic-concepts.md): void requests, notifications, streams
+- [Behaviors](configuration/behaviors.md): what is built in and how ordering works
+- [Testing](testing.md): deterministic tests with a fake clock

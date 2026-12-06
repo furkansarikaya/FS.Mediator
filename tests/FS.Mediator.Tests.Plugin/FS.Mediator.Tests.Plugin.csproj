@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <!-- Test asset: a "plugin" that FS.Mediator.Tests loads only through a collectible AssemblyLoadContext to prove
+         the mediator does not keep plugin types alive. Must not be referenced as a normal assembly reference. -->
+    <PropertyGroup>
+        <TargetFramework>net11.0</TargetFramework>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <IsPackable>false</IsPackable>
+        <IsTestProject>false</IsTestProject>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\..\src\FS.Mediator\FS.Mediator.csproj" />
+    </ItemGroup>
+
+</Project>
