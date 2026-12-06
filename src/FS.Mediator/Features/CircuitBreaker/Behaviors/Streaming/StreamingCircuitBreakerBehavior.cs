@@ -34,7 +34,8 @@ public class StreamingCircuitBreakerBehavior<TRequest, TResponse> : IStreamPipel
     // Static state shared across all instances for this request type
     // (registered so health reporting can read every circuit)
     private static readonly ConcurrentDictionary<Type, StreamingCircuitBreakerState> CircuitStates =
-        CircuitBreakerRegistry.Track<StreamingCircuitBreakerState>(CircuitBreakerKind.Stream, static state => state.GetSnapshot());
+        CircuitBreakerRegistry.Track<StreamingCircuitBreakerState>(
+            typeof(StreamingCircuitBreakerBehavior<TRequest, TResponse>), CircuitBreakerKind.Stream, static state => state.GetSnapshot());
 
     /// <summary>
     /// Initializes a new instance of the <see cref="StreamingCircuitBreakerBehavior{TRequest, TResponse}"/> class.

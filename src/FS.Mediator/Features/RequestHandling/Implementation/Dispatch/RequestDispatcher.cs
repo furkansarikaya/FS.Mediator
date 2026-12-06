@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using FS.Mediator.Features.RequestHandling.Core;
 using FS.Mediator.Features.RequestHandling.Exceptions;
 using FS.Mediator.Features.RequestHandling.Interceptors;
@@ -15,7 +15,9 @@ namespace FS.Mediator.Features.RequestHandling.Implementation.Dispatch;
 internal abstract class RequestDispatcher<TResponse>
 {
     // Keyed per TResponse as well as per request type: a request type may implement IRequest<T> for several T.
-    private static readonly ConcurrentDictionary<Type, RequestDispatcher<TResponse>> Cache = new();
+    // Weak keys: for a TResponse that is never unloaded (string, int...) this static lives for the whole process and
+    // must not keep a request type from a collectible AssemblyLoadContext loaded (its entry goes away with the type).
+    private static readonly ConditionalWeakTable<Type, RequestDispatcher<TResponse>> Cache = new();
 
     /// <summary>
     /// Runs the pipeline; while anything listens to <see cref="MediatorTelemetry"/>, inside a <c>send</c> span with its

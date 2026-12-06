@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using FS.Mediator.Features.NotificationHandling.Core;
 
 namespace FS.Mediator.Features.RequestHandling.Implementation.Dispatch;
@@ -9,7 +9,9 @@ namespace FS.Mediator.Features.RequestHandling.Implementation.Dispatch;
 /// </summary>
 internal abstract class NotificationDispatcher
 {
-    private static readonly ConcurrentDictionary<Type, NotificationDispatcher> Cache = new();
+    // Weak keys: a type from a collectible AssemblyLoadContext must not be kept loaded by this process-wide cache (its
+    // entry, which references the type, goes away with it).
+    private static readonly ConditionalWeakTable<Type, NotificationDispatcher> Cache = new();
 
     public abstract Task PublishAsync(Mediator mediator, object notification, CancellationToken cancellationToken);
 

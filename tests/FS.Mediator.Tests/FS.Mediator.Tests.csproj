@@ -20,7 +20,15 @@
 
     <ItemGroup>
         <ProjectReference Include="..\..\src\FS.Mediator\FS.Mediator.csproj" />
+        <!-- Built but not referenced: the plugin must only ever be loaded through a collectible AssemblyLoadContext
+             (see Unloading/PluginUnloadTests), so its dll is copied to plugins/ instead of the output root. -->
+        <ProjectReference Include="..\FS.Mediator.Tests.Plugin\FS.Mediator.Tests.Plugin.csproj"
+                          ReferenceOutputAssembly="false" OutputItemType="PluginAssembly" />
     </ItemGroup>
+
+    <Target Name="CopyPluginAssembly" AfterTargets="CopyFilesToOutputDirectory">
+        <Copy SourceFiles="@(PluginAssembly)" DestinationFolder="$(OutDir)plugins" SkipUnchangedFiles="true" />
+    </Target>
 
     <ItemGroup>
         <Using Include="Xunit" />

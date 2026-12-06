@@ -36,7 +36,8 @@ public class CircuitBreakerBehavior<TRequest, TResponse>(
     // This ensures that different request types have independent circuit breakers.
     // Registered so health reporting can read every circuit.
     private static readonly ConcurrentDictionary<Type, CircuitBreakerState> CircuitStates =
-        CircuitBreakerRegistry.Track<CircuitBreakerState>(CircuitBreakerKind.Request, static state => state.GetSnapshot());
+        CircuitBreakerRegistry.Track<CircuitBreakerState>(
+            typeof(CircuitBreakerBehavior<TRequest, TResponse>), CircuitBreakerKind.Request, static state => state.GetSnapshot());
 
     /// <inheritdoc />
     public async Task<TResponse> HandleAsync(TRequest request, RequestHandlerDelegate<TResponse> next, CancellationToken cancellationToken = default)

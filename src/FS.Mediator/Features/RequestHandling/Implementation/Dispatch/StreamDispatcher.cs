@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using FS.Mediator.Features.RequestHandling.Core;
@@ -15,7 +14,8 @@ namespace FS.Mediator.Features.RequestHandling.Implementation.Dispatch;
 /// </summary>
 internal abstract class StreamDispatcher<TResponse>
 {
-    private static readonly ConcurrentDictionary<Type, StreamDispatcher<TResponse>> Cache = new();
+    // Weak keys, like RequestDispatcher's cache: collectible request types must stay unloadable.
+    private static readonly ConditionalWeakTable<Type, StreamDispatcher<TResponse>> Cache = new();
 
     /// <summary>
     /// Resolves the handler and stream behaviors and returns the outermost stream. Throws
@@ -148,7 +148,9 @@ internal sealed class StreamDispatcher<TRequest, TResponse> : StreamDispatcher<T
 /// </summary>
 internal abstract class BoxedStreamDispatcher
 {
-    private static readonly ConcurrentDictionary<Type, BoxedStreamDispatcher> Cache = new();
+    // Weak keys: a type from a collectible AssemblyLoadContext must not be kept loaded by this process-wide cache (its
+    // entry, which references the type, goes away with it).
+    private static readonly ConditionalWeakTable<Type, BoxedStreamDispatcher> Cache = new();
 
     public abstract IAsyncEnumerable<object?> CreateStream(IMediator mediator, object request, CancellationToken cancellationToken);
 

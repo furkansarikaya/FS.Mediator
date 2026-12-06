@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using FS.Mediator.Features.ExceptionHandling.Models;
 
 namespace FS.Mediator.Features.ExceptionHandling.Core;
@@ -10,7 +10,8 @@ namespace FS.Mediator.Features.ExceptionHandling.Core;
 /// </summary>
 internal abstract class ExceptionHandlerInvoker<TRequest, TResponse>
 {
-    private static readonly ConcurrentDictionary<Type, ExceptionHandlerInvoker<TRequest, TResponse>[]> Chains = new();
+    // Weak keys: an exception type from a collectible AssemblyLoadContext must not be kept loaded by this cache.
+    private static readonly ConditionalWeakTable<Type, ExceptionHandlerInvoker<TRequest, TResponse>[]> Chains = new();
 
     /// <summary>The closed handler service type, <c>IExceptionHandler&lt;TRequest, TResponse, TException&gt;</c>.</summary>
     public abstract Type HandlerType { get; }
