@@ -75,6 +75,10 @@ static dictionary keyed by request type (behaviors are transient). State therefo
 tests must use a distinct request type per circuit-breaker scenario. The sampling window keeps a running failure
 count; never re-scan the window per call (it was O(window) under the lock).
 
+**Collectible types (plugins).** Static caches keyed by `Type` use `ConditionalWeakTable`, never `ConcurrentDictionary`
+or lists of closures: a strong reference pins a plugin's collectible `AssemblyLoadContext` and it can never unload.
+`Unloading/PluginUnloadTests` (with the `tests/FS.Mediator.Tests.Plugin` asset project) guards this.
+
 **Time and GC are injected.** Behaviors take an optional trailing `TimeProvider? timeProvider = null`
 (default `TimeProvider.System`) and, where they read memory, `IGarbageCollector? garbageCollector = null`
 (`Features/ResourceManagement/Core`, default `SystemGarbageCollector`). Never call `DateTime.UtcNow`, `Stopwatch`,

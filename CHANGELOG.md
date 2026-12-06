@@ -32,6 +32,7 @@ Targets `net11.0` only. Projects on .NET 10 keep using FS.Mediator 10.x. See the
 
 ### Fixed
 
+- Plugin assemblies loaded into a collectible `AssemblyLoadContext` can be unloaded again: dispatch, exception handler and circuit breaker registry caches no longer hold strong references to their types.
 - Exceptions thrown synchronously by handlers, behaviors and interceptors are no longer wrapped in TargetInvocationException, so retry, circuit breaker and exception handlers see the original exception.
 - CreateStream(object) now works for any `IStreamRequest<T>` (it previously required T to be object) and runs registered streaming pipeline behaviors.
 - Typed IRequestInterceptor/IResponseInterceptor were never invoked; global interceptors received `IRequest<T>` instead of the concrete request type.
