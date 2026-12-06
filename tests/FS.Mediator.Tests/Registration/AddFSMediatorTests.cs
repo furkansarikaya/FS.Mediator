@@ -189,7 +189,11 @@ public class AddFSMediatorTests
         AssertScoped(services, typeof(IResponseInterceptor<RegScanRequest, string>), typeof(RegScanInterceptor));
         Assert.Equal(2, services.Count(d => d.ImplementationType == typeof(RegScanInterceptor)));
         AssertScoped(services, typeof(IResponseInterceptor<RegScanOtherRequest, int>), typeof(RegScanResponseOnlyInterceptor));
-        Assert.DoesNotContain(services, d => d.ServiceType == typeof(IGlobalRequestInterceptor) || d.ServiceType == typeof(IGlobalResponseInterceptor));
+        // Typed interceptors must not leak into the global interceptor registrations. (The test assembly does
+        // contain unrelated global interceptors, so only these implementation types are checked.)
+        Assert.DoesNotContain(services, d =>
+            (d.ServiceType == typeof(IGlobalRequestInterceptor) || d.ServiceType == typeof(IGlobalResponseInterceptor)) &&
+            (d.ImplementationType == typeof(RegScanInterceptor) || d.ImplementationType == typeof(RegScanResponseOnlyInterceptor)));
     }
 
     [Fact]

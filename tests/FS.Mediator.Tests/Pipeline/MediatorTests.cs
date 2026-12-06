@@ -172,6 +172,7 @@ public sealed class ExplicitNotificationHandler(CallLog log) : INotificationHand
 }
 
 public sealed record NoHandlerRequest : IRequest<int>;
+public sealed record NoHandlerStreamRequest : IStreamRequest<int>;
 
 public sealed record NoHandlerStream : IStreamRequest<int>;
 
@@ -213,13 +214,25 @@ public class MediatorTests
     }
 
     [Fact]
-    public async Task SendAsync_through_container_without_handler_fails_with_container_error()
+    public async Task SendAsync_through_container_without_handler_throws_HandlerNotFoundException()
     {
-        // The default ServiceFactory registered by AddFSMediator is GetRequiredService, so a missing handler
-        // surfaces as the container's InvalidOperationException rather than HandlerNotFoundException.
+        // Regression: the ServiceFactory registered by AddFSMediator used GetRequiredService, so a missing handler
+        // surfaced as the container's InvalidOperationException instead of the documented HandlerNotFoundException.
         var host = TestHost.Build();
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => host.Mediator.SendAsync(new NoHandlerRequest(), Ct));
+        var ex = await Assert.ThrowsAsync<HandlerNotFoundException>(() => host.Mediator.SendAsync(new NoHandlerRequest(), Ct));
+        Assert.Equal(typeof(IRequestHandler<NoHandlerRequest, int>), ex.HandlerType);
+    }
+
+    [Fact]
+    public async Task CreateStream_through_container_without_handler_throws_HandlerNotFoundException()
+    {
+        var host = TestHost.Build();
+
+        await Assert.ThrowsAsync<HandlerNotFoundException>(async () =>
+        {
+            await foreach (var _ in host.Mediator.CreateStream(new NoHandlerStreamRequest(), Ct)) { }
+        });
     }
 
     [Fact]

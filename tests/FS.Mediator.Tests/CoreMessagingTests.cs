@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using FS.Mediator.Features.NotificationHandling.Core;
 using FS.Mediator.Features.RequestHandling.Core;
+using FS.Mediator.Features.RequestHandling.Exceptions;
 using FS.Mediator.Features.StreamHandling.Core;
 
 namespace FS.Mediator.Tests;
@@ -91,7 +92,8 @@ public class CoreMessagingTests
     {
         var (mediator, _, _) = TestHost.Build();
 
-        await Assert.ThrowsAnyAsync<Exception>(() => mediator.SendAsync(new Unhandled(), Ct));
+        var ex = await Assert.ThrowsAsync<HandlerNotFoundException>(() => mediator.SendAsync(new Unhandled(), Ct));
+        Assert.Equal(typeof(IRequestHandler<Unhandled, int>), ex.HandlerType);
     }
 
     [Fact]

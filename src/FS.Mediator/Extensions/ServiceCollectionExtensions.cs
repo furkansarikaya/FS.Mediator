@@ -70,7 +70,8 @@ public static class ServiceCollectionExtensions
 
         // Register core services
         services.TryAddScoped<IMediator, Features.RequestHandling.Implementation.Mediator>();
-        services.TryAddScoped<ServiceFactory>(provider => provider.GetRequiredService);
+        // GetService (not GetRequiredService): a missing handler must surface as HandlerNotFoundException.
+        services.TryAddScoped<ServiceFactory>(provider => serviceType => provider.GetService(serviceType)!);
         services.TryAddScoped<ServiceFactoryCollection>(provider => 
             serviceType => provider.GetServices(serviceType)!);
 
