@@ -36,7 +36,7 @@ public class Mediator(ServiceFactory serviceFactory, ServiceFactoryCollection se
 
         // Step 1: Execute Request Interceptors
         // These run first and can transform or validate the incoming request
-        var interceptedRequest = await ExecuteRequestInterceptorsAsync<IRequest<TResponse>, TResponse>(request, cancellationToken);
+        var interceptedRequest = await ExecuteRequestInterceptorsAsync(request, cancellationToken);
 
         // Step 2: Build and Execute Pipeline with Behaviors
         // This is where cross-cutting concerns like retry, circuit breaking, and logging happen
@@ -126,20 +126,11 @@ public class Mediator(ServiceFactory serviceFactory, ServiceFactoryCollection se
             return;
         }
 
-        var tasks = new List<Task>();
-    
-        foreach (var handler in handlers)
-        {
-            // Use reflection to call HandleAsync method on each handler
-            var handleMethod = handlerType.GetMethod(nameof(INotificationHandler<INotification>.HandleAsync));
-            if (handleMethod == null) continue;
-            var result = handleMethod.InvokeUnwrapped(handler, [notification, cancellationToken]);
-            if (result is Task task)
-            {
-                tasks.Add(task);
-            }
-        }
-    
+        // Use reflection to call HandleAsync on each handler; the interface method dispatches to the
+        // implementation, including explicit interface implementations.
+        var handleMethod = handlerType.GetMethod(nameof(INotificationHandler<INotification>.HandleAsync))!;
+        var tasks = handlers.Select(handler => (Task)handleMethod.InvokeUnwrapped(handler, [notification, cancellationToken])!);
+
         await Task.WhenAll(tasks);
     }
 
@@ -164,43 +155,43 @@ public class Mediator(ServiceFactory serviceFactory, ServiceFactoryCollection se
     /// Executes all registered request interceptors for the given request.
     /// This method provides a powerful extension point for request transformation and validation.
     /// </summary>
-    private async Task<TRequest> ExecuteRequestInterceptorsAsync<TRequest, TResponse>(TRequest request, CancellationToken cancellationToken)
-        where TRequest : IRequest<TResponse>
+    private async Task<IRequest<TResponse>> ExecuteRequestInterceptorsAsync<TResponse>(IRequest<TResponse> request, CancellationToken cancellationToken)
     {
-        var requestType = typeof(TRequest);
+        // Interceptors are registered against the concrete request type (IRequestInterceptor<Ping, string>),
+        // so resolve them from the runtime type rather than from IRequest<TResponse>.
+        var requestType = request.GetType();
         var responseType = typeof(TResponse);
-        
+
         // Get typed interceptors first - these are the most specific and run first
         var typedInterceptorType = typeof(IRequestInterceptor<,>).MakeGenericType(requestType, responseType);
         var typedInterceptors = serviceFactoryCollection(typedInterceptorType);
-        
+        var interceptMethod = typedInterceptorType.GetMethod(nameof(IRequestInterceptor<IRequest<TResponse>, TResponse>.InterceptRequestAsync))!;
+
         var currentRequest = request;
-        
+
         // Execute typed interceptors in registration order
         foreach (var interceptor in typedInterceptors)
         {
-            var interceptMethod = typedInterceptorType.GetMethod(nameof(IRequestInterceptor<TRequest, TResponse>.InterceptRequestAsync));
-            var result = interceptMethod?.InvokeUnwrapped(interceptor, [currentRequest, cancellationToken]);
-            if (result is Task<TRequest> task)
-            {
-                currentRequest = await task;
-            }
+            // The method returns Task<TConcreteRequest>, which is not assignable to Task<IRequest<TResponse>>,
+            // so the result is read through the task's runtime Result property.
+            var task = (Task)interceptMethod.InvokeUnwrapped(interceptor, [currentRequest, cancellationToken])!;
+            await task;
+            currentRequest = (IRequest<TResponse>)task.GetType().GetProperty(nameof(Task<object>.Result))!.GetValue(task)!;
         }
-        
+
         // Get global interceptors and execute them after typed interceptors
         var globalInterceptors = serviceFactoryCollection(typeof(IGlobalRequestInterceptor))
             .Cast<IGlobalRequestInterceptor>()
             .Where(gi => gi.ShouldIntercept(requestType));
-        
+
         object currentRequestObj = currentRequest;
         foreach (var globalInterceptor in globalInterceptors)
         {
             currentRequestObj = await globalInterceptor.InterceptRequestAsync(currentRequestObj, cancellationToken);
         }
-        
+
         // The global interceptors work with objects, so we need to cast back
-        // In a real implementation, you might want to add type safety checks here
-        return (TRequest)currentRequestObj;
+        return (IRequest<TResponse>)currentRequestObj;
     }
 
     /// <summary>
@@ -221,12 +212,13 @@ public class Mediator(ServiceFactory serviceFactory, ServiceFactoryCollection se
         var behaviorObjects = serviceFactoryCollection(behaviorType).ToList();
 
         // Build the pipeline starting with the actual handler at the core
+        var handleMethod = handlerType.GetMethod(nameof(IRequestHandler<IRequest<TResponse>, TResponse>.HandleAsync))!;
         RequestHandlerDelegate<TResponse> handlerDelegate = (ct) =>
-        {
-            var handleMethod = handlerType.GetMethod(nameof(IRequestHandler<IRequest<TResponse>, TResponse>.HandleAsync));
-            var result = handleMethod?.InvokeUnwrapped(handler, [request, ct]);
-            return (Task<TResponse>)result!;
-        };
+            (Task<TResponse>)handleMethod.InvokeUnwrapped(handler, [request, ct])!;
+
+        // Resolve HandleAsync from the behavior interface rather than the implementation type, so behaviors
+        // that implement IPipelineBehavior explicitly (or overload HandleAsync) still run.
+        var behaviorHandleMethod = behaviorType.GetMethod(nameof(IPipelineBehavior<object, TResponse>.HandleAsync))!;
 
         // Wrap the handler with behaviors in reverse order (last registered behavior wraps first)
         // This creates a nested structure where each behavior can call the next one in the chain
@@ -234,14 +226,7 @@ public class Mediator(ServiceFactory serviceFactory, ServiceFactoryCollection se
         {
             var currentHandler = handlerDelegate;
             handlerDelegate = (ct) =>
-            {
-                var behaviorHandleMethod = behaviorObj.GetType().GetMethod("HandleAsync");
-                if (behaviorHandleMethod == null) return currentHandler(ct);
-                
-                var nextDelegate = new RequestHandlerDelegate<TResponse>(currentHandler);
-                var result = behaviorHandleMethod.InvokeUnwrapped(behaviorObj, new object[] { request, nextDelegate, ct });
-                return (Task<TResponse>)result!;
-            };
+                (Task<TResponse>)behaviorHandleMethod.InvokeUnwrapped(behaviorObj, [request, currentHandler, ct])!;
         }
 
         return await handlerDelegate(cancellationToken);
@@ -251,30 +236,27 @@ public class Mediator(ServiceFactory serviceFactory, ServiceFactoryCollection se
     /// Executes all registered response interceptors for the given response.
     /// This method provides the final opportunity to transform or enrich responses.
     /// </summary>
-    private async Task<TResponse> ExecuteResponseInterceptorsAsync<TRequest, TResponse>(
-        TRequest request, 
-        TResponse response, 
+    private async Task<TResponse> ExecuteResponseInterceptorsAsync<TResponse>(
+        IRequest<TResponse> request,
+        TResponse response,
         CancellationToken cancellationToken)
-        where TRequest : IRequest<TResponse>
     {
-        var requestType = typeof(TRequest);
+        // As with request interceptors, resolve by the concrete request type.
+        var requestType = request.GetType();
         var responseType = typeof(TResponse);
         
         // Get typed interceptors first - these are the most specific
         var typedInterceptorType = typeof(IResponseInterceptor<,>).MakeGenericType(requestType, responseType);
         var typedInterceptors = serviceFactoryCollection(typedInterceptorType);
         
+        var interceptMethod = typedInterceptorType.GetMethod(nameof(IResponseInterceptor<IRequest<TResponse>, TResponse>.InterceptResponseAsync))!;
+
         var currentResponse = response;
-        
+
         // Execute typed interceptors in registration order
         foreach (var interceptor in typedInterceptors)
         {
-            var interceptMethod = typedInterceptorType.GetMethod(nameof(IResponseInterceptor<TRequest, TResponse>.InterceptResponseAsync));
-            var result = interceptMethod?.InvokeUnwrapped(interceptor, [request, currentResponse, cancellationToken]);
-            if (result is Task<TResponse> task)
-            {
-                currentResponse = await task;
-            }
+            currentResponse = await (Task<TResponse>)interceptMethod.InvokeUnwrapped(interceptor, [request, currentResponse, cancellationToken])!;
         }
         
         // Get global interceptors and execute them after typed interceptors
@@ -317,18 +299,12 @@ public class Mediator(ServiceFactory serviceFactory, ServiceFactoryCollection se
 
         // Build the streaming pipeline starting with the actual handler at the core
         // This creates a nested structure where each behavior wraps the next one in the chain
+        var handleMethod = handlerType.GetMethod(nameof(IStreamRequestHandler<IStreamRequest<TResponse>, TResponse>.HandleAsync))!;
         StreamRequestHandlerDelegate<TResponse> handlerDelegate = (ct) =>
-        {
-            var handleMethod = handlerType.GetMethod(nameof(IStreamRequestHandler<IStreamRequest<TResponse>, TResponse>.HandleAsync));
-            var result = handleMethod?.InvokeUnwrapped(handler, [request, ct]);
-            
-            if (result is IAsyncEnumerable<TResponse> asyncEnumerable)
-            {
-                return asyncEnumerable;
-            }
-            
-            throw new InvalidOperationException($"Handler method did not return IAsyncEnumerable<{responseType.Name}>");
-        };
+            (IAsyncEnumerable<TResponse>)handleMethod.InvokeUnwrapped(handler, [request, ct])!;
+
+        // Resolve HandleAsync from the behavior interface so explicit interface implementations still run.
+        var behaviorHandleMethod = behaviorType.GetMethod(nameof(IStreamPipelineBehavior<IStreamRequest<TResponse>, TResponse>.HandleAsync))!;
 
         // Wrap the handler with streaming behaviors in reverse order
         // This creates a chain where the outer behavior executes first and can control the inner behaviors
@@ -337,18 +313,7 @@ public class Mediator(ServiceFactory serviceFactory, ServiceFactoryCollection se
         {
             var currentHandler = handlerDelegate;
             handlerDelegate = (ct) =>
-            {
-                // Use reflection to call the HandleAsync method on the streaming behavior
-                var behaviorHandleMethod = behaviorObj.GetType().GetMethod("HandleAsync");
-                if (behaviorHandleMethod == null) return currentHandler(ct);
-                
-                // Create a delegate that represents the next handler in the streaming pipeline
-                var nextDelegate = new StreamRequestHandlerDelegate<TResponse>(currentHandler);
-                    
-                // Invoke the behavior's HandleAsync method and return the resulting stream
-                var result = behaviorHandleMethod.InvokeUnwrapped(behaviorObj, new object[] { request, nextDelegate, ct });
-                return (IAsyncEnumerable<TResponse>)result!;
-            };
+                (IAsyncEnumerable<TResponse>)behaviorHandleMethod.InvokeUnwrapped(behaviorObj, [request, currentHandler, ct])!;
         }
 
         // Execute the complete pipeline and yield each item as it becomes available

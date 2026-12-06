@@ -87,7 +87,8 @@ public class CircuitBreakerBehavior<TRequest, TResponse>(
             }
             else if (currentState == CircuitState.HalfOpen)
             {
-                _logger.LogWarning("Trial request for {RequestName} failed. Circuit breaker opened again: {Exception}", 
+                // Only reachable when the exception does not count as a failure: the circuit stays half-open.
+                _logger.LogWarning("Trial request for {RequestName} failed with an exception that does not count as a failure. Circuit breaker stays half-open: {Exception}",
                     requestName, ex.Message);
             }
             

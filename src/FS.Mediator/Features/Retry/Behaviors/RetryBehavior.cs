@@ -18,16 +18,23 @@ namespace FS.Mediator.Features.Retry.Behaviors;
 /// </summary>
 /// <typeparam name="TRequest">The type of request being processed.</typeparam>
 /// <typeparam name="TResponse">The type of response returned by the request.</typeparam>
+/// <param name="logger">Logger that receives retry diagnostics.</param>
+/// <param name="options">Retry policy configuration.</param>
+/// <param name="timeProvider">Clock used for retry delays and the total retry time budget.
+/// Defaults to <see cref="TimeProvider.System"/>.</param>
+/// <param name="random">Source of the jitter used by <see cref="RetryStrategy.ExponentialBackoffWithJitter"/>.
+/// Defaults to a new <see cref="Random"/> instance.</param>
 public class RetryBehavior<TRequest, TResponse>(
     ILogger<RetryBehavior<TRequest, TResponse>> logger,
     RetryPolicyOptions options,
-    TimeProvider? timeProvider = null) : IPipelineBehavior<TRequest, TResponse>
+    TimeProvider? timeProvider = null,
+    Random? random = null) : IPipelineBehavior<TRequest, TResponse>
     where TRequest : IRequest<TResponse>
 {
     private readonly ILogger<RetryBehavior<TRequest, TResponse>> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     private readonly RetryPolicyOptions _options = options ?? throw new ArgumentNullException(nameof(options));
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
-    private readonly Random _random = new(); // Used for jitter calculation
+    private readonly Random _random = random ?? new Random(); // Used for jitter calculation
 
     /// <inheritdoc />
     public async Task<TResponse> HandleAsync(TRequest request, RequestHandlerDelegate<TResponse> next, CancellationToken cancellationToken = default)

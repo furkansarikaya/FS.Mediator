@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using FS.Mediator.Features.Logging.Models.Options;
@@ -26,15 +25,28 @@ public class StreamingLoggingBehavior<TRequest, TResponse> : IStreamPipelineBeha
 {
     private readonly ILogger<StreamingLoggingBehavior<TRequest, TResponse>> _logger;
     private readonly StreamingLoggingOptions _options;
+    private readonly TimeProvider _timeProvider;
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="StreamingLoggingBehavior{TRequest, TResponse}"/> class.
+    /// </summary>
+    /// <param name="logger">Logger that receives the stream log entries.</param>
+    /// <param name="options">Logging options. Defaults to a new <see cref="StreamingLoggingOptions"/> instance.</param>
+    /// <param name="timeProvider">Clock used for timestamps, durations and time-based progress logging.
+    /// Defaults to <see cref="TimeProvider.System"/>.</param>
     public StreamingLoggingBehavior(
         ILogger<StreamingLoggingBehavior<TRequest, TResponse>> logger,
-        StreamingLoggingOptions? options = null)
+        StreamingLoggingOptions? options = null,
+        TimeProvider? timeProvider = null)
     {
         _logger = logger;
         _options = options ?? new StreamingLoggingOptions();
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
+    private DateTime UtcNow => _timeProvider.GetUtcNow().UtcDateTime;
+
+    /// <inheritdoc />
     public async IAsyncEnumerable<TResponse> HandleAsync(
         TRequest request, 
         StreamRequestHandlerDelegate<TResponse> next,
@@ -51,7 +63,7 @@ public class StreamingLoggingBehavior<TRequest, TResponse> : IStreamPipelineBeha
         // Metrics tracking for the stream
         var metrics = new StreamProcessingMetrics
         {
-            StartTime = DateTime.UtcNow,
+            StartTime = UtcNow,
             CorrelationId = correlationId,
             RequestName = requestName
         };
@@ -62,8 +74,8 @@ public class StreamingLoggingBehavior<TRequest, TResponse> : IStreamPipelineBeha
         // Background task processes the stream with full error handling capability
         var processingTask = Task.Run(async () =>
         {
-            var stopwatch = Stopwatch.StartNew();
-            var lastProgressLog = DateTime.UtcNow;
+            var startTimestamp = _timeProvider.GetTimestamp();
+            var lastProgressLog = UtcNow;
 
             try
             {
@@ -73,10 +85,10 @@ public class StreamingLoggingBehavior<TRequest, TResponse> : IStreamPipelineBeha
                     metrics.ItemCount++;
 
                     // Log periodic progress to provide visibility into long-running operations
-                    var now = DateTime.UtcNow;
+                    var now = UtcNow;
                     if (ShouldLogProgress(metrics.ItemCount, now, lastProgressLog))
                     {
-                        var elapsed = stopwatch.Elapsed;
+                        var elapsed = _timeProvider.GetElapsedTime(startTimestamp);
                         var itemsPerSecond = metrics.ItemCount / elapsed.TotalSeconds;
                         
                         _logger.LogDebug("Stream {RequestName} progress: {ItemCount} items processed in {Elapsed}ms ({ItemsPerSecond:F1} items/sec) - Correlation: {CorrelationId}",
@@ -90,24 +102,24 @@ public class StreamingLoggingBehavior<TRequest, TResponse> : IStreamPipelineBeha
                 }
 
                 // Stream completed successfully
-                stopwatch.Stop();
-                metrics.EndTime = DateTime.UtcNow;
+                var duration = _timeProvider.GetElapsedTime(startTimestamp);
+                metrics.EndTime = UtcNow;
                 metrics.CompletedSuccessfully = true;
-                
-                var finalRate = metrics.ItemCount > 0 ? metrics.ItemCount / stopwatch.Elapsed.TotalSeconds : 0;
+
+                var finalRate = metrics.ItemCount > 0 ? metrics.ItemCount / duration.TotalSeconds : 0;
                 _logger.LogInformation("Stream {RequestName} completed successfully: {ItemCount} items in {Duration}ms ({ItemsPerSecond:F1} items/sec) - Correlation: {CorrelationId}",
-                    requestName, metrics.ItemCount, stopwatch.ElapsedMilliseconds, finalRate, correlationId);
+                    requestName, metrics.ItemCount, (long)duration.TotalMilliseconds, finalRate, correlationId);
             }
             catch (Exception ex)
             {
                 // Full error handling capability here since we're not using yield
-                stopwatch.Stop();
-                metrics.EndTime = DateTime.UtcNow;
+                var duration = _timeProvider.GetElapsedTime(startTimestamp);
+                metrics.EndTime = UtcNow;
                 metrics.LastError = ex;
                 metrics.CompletedSuccessfully = false;
 
                 _logger.LogError(ex, "Stream {RequestName} failed after processing {ItemCount} items in {Duration}ms - Correlation: {CorrelationId}",
-                    requestName, metrics.ItemCount, stopwatch.ElapsedMilliseconds, correlationId);
+                    requestName, metrics.ItemCount, (long)duration.TotalMilliseconds, correlationId);
             }
             finally
             {

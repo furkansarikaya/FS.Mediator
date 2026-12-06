@@ -26,6 +26,7 @@ public class CircuitBreakerState
     /// Initializes a new circuit breaker state with the specified options.
     /// </summary>
     /// <param name="options">Configuration options for the circuit breaker</param>
+    /// <param name="timeProvider">Clock used for the sampling window and break duration. Defaults to <see cref="TimeProvider.System"/>.</param>
     public CircuitBreakerState(CircuitBreakerOptions options, TimeProvider? timeProvider = null)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
@@ -68,6 +69,7 @@ public class CircuitBreakerState
                     if (UtcNow - _lastStateChangeTime >= _options.DurationOfBreak)
                     {
                         TransitionToHalfOpen();
+                        _halfOpenRequestCount = 1; // The first trial request counts towards TrialRequestCount
                         return true; // Allow the first trial request
                     }
                     return false; // Reject request while circuit is open
@@ -95,7 +97,17 @@ public class CircuitBreakerState
         lock (_stateLock)
         {
             var shouldCount = exception == null || _options.ShouldCountAsFailure(exception);
-            if (!shouldCount) return; // Don't record exceptions we're configured to ignore
+            if (!shouldCount)
+            {
+                // Don't record exceptions we're configured to ignore. A trial request that ends this way
+                // proves nothing, so give its slot back; otherwise the circuit could stay half-open forever
+                // with every trial slot used up and no result left to close or reopen it.
+                if (_currentState == CircuitState.HalfOpen && _halfOpenRequestCount > 0)
+                {
+                    _halfOpenRequestCount--;
+                }
+                return;
+            }
 
             var result = new RequestResult
             {

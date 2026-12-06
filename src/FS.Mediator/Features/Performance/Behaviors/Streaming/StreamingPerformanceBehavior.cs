@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using FS.Mediator.Features.Performance.Models.Options;
@@ -21,15 +20,26 @@ public class StreamingPerformanceBehavior<TRequest, TResponse> : IStreamPipeline
 {
     private readonly ILogger<StreamingPerformanceBehavior<TRequest, TResponse>> _logger;
     private readonly StreamingPerformanceOptions _options;
+    private readonly TimeProvider _timeProvider;
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="StreamingPerformanceBehavior{TRequest, TResponse}"/> class.
+    /// </summary>
+    /// <param name="logger">Logger that receives performance warnings.</param>
+    /// <param name="options">Performance thresholds.</param>
+    /// <param name="timeProvider">Clock used to measure time to first item, throughput and total duration.
+    /// Defaults to <see cref="TimeProvider.System"/>.</param>
     public StreamingPerformanceBehavior(
         ILogger<StreamingPerformanceBehavior<TRequest, TResponse>> logger,
-        StreamingPerformanceOptions options)
+        StreamingPerformanceOptions options,
+        TimeProvider? timeProvider = null)
     {
         _logger = logger;
         _options = options;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
+    /// <inheritdoc />
     public async IAsyncEnumerable<TResponse> HandleAsync(
         TRequest request, 
         StreamRequestHandlerDelegate<TResponse> next,
@@ -43,10 +53,10 @@ public class StreamingPerformanceBehavior<TRequest, TResponse> : IStreamPipeline
         // Performance monitoring happens in background task with full error handling capability
         var monitoringTask = Task.Run(async () =>
         {
-            var stopwatch = Stopwatch.StartNew();
+            var startTimestamp = _timeProvider.GetTimestamp();
             long itemCount = 0;
-            DateTime? firstItemTime = null;
-            var lastPerformanceCheck = DateTime.UtcNow;
+            var firstItemSeen = false;
+            var lastPerformanceCheck = _timeProvider.GetUtcNow();
 
             try
             {
@@ -55,10 +65,10 @@ public class StreamingPerformanceBehavior<TRequest, TResponse> : IStreamPipeline
                     itemCount++;
 
                     // Record time to first item
-                    if (firstItemTime == null)
+                    if (!firstItemSeen)
                     {
-                        firstItemTime = DateTime.UtcNow;
-                        var timeToFirstItem = stopwatch.Elapsed;
+                        firstItemSeen = true;
+                        var timeToFirstItem = _timeProvider.GetElapsedTime(startTimestamp);
                         
                         if (timeToFirstItem.TotalMilliseconds > _options.TimeToFirstItemWarningMs)
                         {
@@ -68,10 +78,10 @@ public class StreamingPerformanceBehavior<TRequest, TResponse> : IStreamPipeline
                     }
 
                     // Check throughput periodically
-                    var now = DateTime.UtcNow;
+                    var now = _timeProvider.GetUtcNow();
                     if ((now - lastPerformanceCheck).TotalSeconds >= _options.ThroughputCheckIntervalSeconds)
                     {
-                        var itemsPerSecond = itemCount / stopwatch.Elapsed.TotalSeconds;
+                        var itemsPerSecond = itemCount / _timeProvider.GetElapsedTime(startTimestamp).TotalSeconds;
                         
                         if (itemsPerSecond < _options.MinimumThroughputItemsPerSecond)
                         {
@@ -87,8 +97,7 @@ public class StreamingPerformanceBehavior<TRequest, TResponse> : IStreamPipeline
                 }
 
                 // Final performance summary
-                stopwatch.Stop();
-                var totalDuration = stopwatch.Elapsed;
+                var totalDuration = _timeProvider.GetElapsedTime(startTimestamp);
                 var averageThroughput = itemCount > 0 ? itemCount / totalDuration.TotalSeconds : 0;
 
                 if (totalDuration.TotalMilliseconds > _options.TotalDurationWarningMs)
