@@ -9,10 +9,11 @@ namespace FS.Mediator.Tests.Backpressure;
 /// <summary>
 /// Strategy and monitoring tests. Every scenario uses MaxBufferSize = 10, high watermark 4 and low watermark 2
 /// unless stated otherwise. After <see cref="BackpressureScenario.StartAsync"/> one item has been produced and
-/// consumed, so pushing item k without consuming leaves an estimated buffer of k - 1 when item k is evaluated:
-/// items 2-4 flow normally and item 5 is the first one that triggers backpressure.
+/// consumed, so pushing item k without consuming leaves items 2..k-1 in the buffer when item k is evaluated
+/// (a buffer of k - 2; the item being evaluated is not in the buffer yet): items 2-5 flow normally and item 6 is
+/// the first one that triggers backpressure.
 /// </summary>
-public class StreamingBackpressureBehaviorTests
+public class StreamingBackpressureBehaviorTests : IClassFixture<BackpressureWarmUp>
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -31,9 +32,9 @@ public class StreamingBackpressureBehaviorTests
     {
         await using var s = new BackpressureScenario(Configure(BackpressureStrategy.Drop), Ct);
         await s.StartAsync();
-        await s.PushAsync(2, 3, 4);
+        await s.PushAsync(2, 3, 4, 5); // item 5 sees a buffer of 3
 
-        Assert.Equal([1, 2, 3, 4], await s.CompleteAndDrainAsync());
+        Assert.Equal([1, 2, 3, 4, 5], await s.CompleteAndDrainAsync());
         Assert.False(s.Log.Contains("Backpressure triggered"));
         Assert.Equal(0L, s.Completion("ItemsDropped"));
     }
@@ -79,14 +80,14 @@ public class StreamingBackpressureBehaviorTests
     {
         await using var s = new BackpressureScenario(Configure(BackpressureStrategy.Drop, o => o.PreferNewerItems = preferNewer), Ct);
         await s.StartAsync();
-        await s.PushAsync(2, 3, 4, 5, 6, 7, 8, 9, 10); // items 5..10 pass under backpressure (buffer 4..9 < 10)
-        await s.PushAsync(11, 12);                     // buffer estimate 10 and 11: dropped
+        await s.PushAsync(2, 3, 4, 5, 6, 7, 8, 9, 10, 11); // items 6..11 pass under backpressure (buffer 4..9 < 10)
+        await s.PushAsync(12, 13);                         // buffer full (10): dropped; dropped items do not count
 
-        Assert.Equal(Enumerable.Range(1, 10), await s.CompleteAndDrainAsync());
+        Assert.Equal(Enumerable.Range(1, 11), await s.CompleteAndDrainAsync());
         Assert.Contains("buffer size 4 exceeded high watermark 4", s.Log.Single("Backpressure triggered"));
         Assert.Equal(2, s.Log.Messages.Count(m => m.Contains(expectedLog)));
         Assert.Equal(2L, s.Completion("ItemsDropped"));
-        Assert.Equal(2.0 / 12, s.Final("StrategySpecificMetrics.DropRate"));
+        Assert.Equal(2.0 / 13, s.Final("StrategySpecificMetrics.DropRate"));
         Assert.Equal(preferNewer, s.Final("StrategySpecificMetrics.PreferNewerItems"));
     }
 
@@ -95,16 +96,16 @@ public class StreamingBackpressureBehaviorTests
     {
         await using var s = new BackpressureScenario(Configure(BackpressureStrategy.Drop), Ct);
         await s.StartAsync();
-        await s.PushAsync(2, 3, 4, 5); // item 5 triggers backpressure at t=0
+        await s.PushAsync(2, 3, 4, 5, 6); // item 6 triggers backpressure at t=0
         Assert.True(s.Log.Contains("Backpressure triggered"));
 
         s.Advance(TimeSpan.FromSeconds(10));
-        for (var i = 0; i < 4; i++) await s.TakeAsync(); // consumer catches up: buffer empty
-        await s.PushAsync(6);                             // estimate 1 <= low watermark 2: relief
+        for (var i = 0; i < 5; i++) await s.TakeAsync(); // consumer catches up: buffer empty
+        await s.PushAsync(7);                             // buffer 0 <= low watermark 2: relief
 
-        Assert.Contains("buffer size 1 dropped below low watermark 2", s.Log.Single("Backpressure relief"));
+        Assert.Contains("buffer size 0 dropped below low watermark 2", s.Log.Single("Backpressure relief"));
         Assert.Contains("duration 10000ms", s.Log.Single("Backpressure episode completed"));
-        Assert.Equal([1, 2, 3, 4, 5, 6], await s.CompleteAndDrainAsync());
+        Assert.Equal([1, 2, 3, 4, 5, 6, 7], await s.CompleteAndDrainAsync());
         // 100% of the session spent in backpressure: 20 point stability penalty
         Assert.Equal(80.0, s.Completion("EffectivenessScore"));
         Assert.Equal(10.0, s.Completion("BackpressureActiveTime"));
@@ -116,13 +117,13 @@ public class StreamingBackpressureBehaviorTests
     {
         await using var s = new BackpressureScenario(Configure(BackpressureStrategy.Sample, o => o.SampleRate = 1), Ct);
         await s.StartAsync();
-        await s.PushAsync(2, 3, 4, 5); // triggered, estimate 4
+        await s.PushAsync(2, 3, 4, 5, 6); // triggered by item 6 (buffer 4)
         await s.TakeAsync();
-        await s.TakeAsync();           // consumed 3
-        await s.PushAsync(6);          // estimate 3: between low (2) and high (4) -> still active
+        await s.TakeAsync();              // buffer 4, 5, 6
+        await s.PushAsync(7);             // buffer 3: between low (2) and high (4) -> still active
 
         Assert.False(s.Log.Contains("Backpressure relief"));
-        Assert.Equal([1, 2, 3, 4, 5, 6], await s.CompleteAndDrainAsync());
+        Assert.Equal([1, 2, 3, 4, 5, 6, 7], await s.CompleteAndDrainAsync());
     }
 
     [Fact]
@@ -130,9 +131,9 @@ public class StreamingBackpressureBehaviorTests
     {
         await using var s = new BackpressureScenario(Configure(BackpressureStrategy.Buffer), Ct);
         await s.StartAsync();
-        await s.PushAsync(2, 3, 4, 5, 6);
+        await s.PushAsync(2, 3, 4, 5, 6, 7);
 
-        Assert.Equal([1, 2, 3, 4, 5, 6], await s.CompleteAndDrainAsync());
+        Assert.Equal([1, 2, 3, 4, 5, 6, 7], await s.CompleteAndDrainAsync());
         Assert.Equal(0, s.Time.ActiveTimers);
         Assert.Equal(0L, s.Completion("ItemsDropped"));
     }
@@ -196,9 +197,9 @@ public class StreamingBackpressureBehaviorTests
     {
         await using var s = new BackpressureScenario(Configure(BackpressureStrategy.Throttle), Ct);
         await s.StartAsync();
-        await s.PushAsync(2, 3, 4);
+        await s.PushAsync(2, 3, 4, 5);
 
-        s.Source.Push(5);                               // pressure 4/10 -> 400ms of the 1000ms maximum
+        s.Source.Push(6);                               // pressure 4/10 -> 400ms of the 1000ms maximum
         await s.Time.WaitForTimersAsync(1);
         s.Advance(TimeSpan.FromMilliseconds(399));
         Assert.Equal(1, s.Time.ActiveTimers);
@@ -206,10 +207,10 @@ public class StreamingBackpressureBehaviorTests
         await s.Source.WaitUntilIdleAsync();
 
         Assert.Contains("throttle delay of 400ms", s.Log.Single("Applying throttle delay"));
-        Assert.Equal([1, 2, 3, 4, 5], await s.CompleteAndDrainAsync());
+        Assert.Equal([1, 2, 3, 4, 5, 6], await s.CompleteAndDrainAsync());
         Assert.Equal(0.4, s.Final("StrategySpecificMetrics.TotalThrottleDelaySeconds"));
         Assert.Equal(1000, s.Final("StrategySpecificMetrics.MaxThrottleDelayMs"));
-        Assert.Equal(80.0, s.Final("StrategySpecificMetrics.AverageDelayPerItem"));
+        Assert.Equal(400.0 / 6, s.Final("StrategySpecificMetrics.AverageDelayPerItem"));
     }
 
     [Fact]
@@ -217,27 +218,78 @@ public class StreamingBackpressureBehaviorTests
     {
         await using var s = new BackpressureScenario(Configure(BackpressureStrategy.Throttle, o => o.MaxThrottleDelayMs = 0), Ct);
         await s.StartAsync();
-        await s.PushAsync(2, 3, 4, 5, 6);
+        await s.PushAsync(2, 3, 4, 5, 6, 7);
 
-        Assert.Equal([1, 2, 3, 4, 5, 6], await s.CompleteAndDrainAsync());
+        Assert.Equal([1, 2, 3, 4, 5, 6, 7], await s.CompleteAndDrainAsync());
         Assert.False(s.Log.Contains("Applying throttle delay"));
         Assert.Equal(0.0, s.Final("StrategySpecificMetrics.TotalThrottleDelaySeconds"));
     }
 
+    /// <summary>
+    /// Regression: ItemsSampled counted the items the Sample strategy skipped. It now counts the items kept
+    /// (delivered) under sampling; the skipped ones are reported as ItemsSkippedBySampling.
+    /// </summary>
     [Fact]
     public async Task Sample_strategy_keeps_only_every_nth_item_under_pressure()
     {
         await using var s = new BackpressureScenario(Configure(BackpressureStrategy.Sample, o => o.SampleRate = 2), Ct);
         await s.StartAsync();
-        await s.PushAsync(2, 3, 4, 5, 6, 7, 8);
+        await s.PushAsync(2, 3, 4, 5, 6, 7, 8, 9, 10); // under pressure from item 6: keeps 6, 8, 10, skips 7, 9
 
-        Assert.Equal([1, 2, 3, 4, 6, 8], await s.CompleteAndDrainAsync());
+        Assert.Equal([1, 2, 3, 4, 5, 6, 8, 10], await s.CompleteAndDrainAsync());
         Assert.Equal(2, s.Log.Messages.Count(m => m.Contains("Sampling: skipping item")));
-        Assert.Equal(2L, s.Final("StrategySpecificMetrics.ItemsSampled"));
+        Assert.Equal(3L, s.Final("StrategySpecificMetrics.ItemsSampled"));
+        Assert.Equal(2L, s.Final("StrategySpecificMetrics.ItemsSkippedBySampling"));
+        Assert.Equal(3L, s.Completion("ItemsSampled"));
+        Assert.Equal(2L, s.Completion("ItemsSkippedBySampling"));
+        Assert.Equal(2L, s.Completion("ItemsDropped"));
         Assert.Equal(2, s.Final("StrategySpecificMetrics.SampleRate"));
-        Assert.Equal(0.25, s.Final("StrategySpecificMetrics.EffectiveSamplePercentage"));
+        Assert.Equal(0.3, s.Final("StrategySpecificMetrics.EffectiveSamplePercentage"));
         // Sampling loses data by design: no data-loss penalty
         Assert.Equal(100.0, s.Completion("EffectivenessScore"));
+    }
+
+    /// <summary>
+    /// Regression: ItemsSampled reported the skipped items. High watermark 0 keeps sampling on from the first item,
+    /// so the result does not depend on buffer levels: with rate 3 items 3 and 6 are kept, the other four skipped.
+    /// </summary>
+    [Fact]
+    public async Task Sampling_metrics_count_kept_and_skipped_items_separately()
+    {
+        await using var s = new BackpressureScenario(Configure(BackpressureStrategy.Sample, o =>
+        {
+            o.SampleRate = 3;
+            o.HighWaterMarkThreshold = 0;
+        }), Ct);
+        var first = s.TakeAsync();
+        await s.PushAsync(1, 2, 3, 4, 5, 6);
+        Assert.Equal(3, await first);
+
+        Assert.Equal([3, 6], await s.CompleteAndDrainAsync());
+        Assert.Equal(2L, s.Completion("ItemsSampled"));
+        Assert.Equal(4L, s.Completion("ItemsSkippedBySampling"));
+        Assert.Equal(2L, s.Final("StrategySpecificMetrics.ItemsSampled"));
+        Assert.Equal(4L, s.Final("StrategySpecificMetrics.ItemsSkippedBySampling"));
+        Assert.Equal(2.0 / 6, s.Final("StrategySpecificMetrics.EffectiveSamplePercentage"));
+    }
+
+    /// <summary>
+    /// Regression: skipped (and dropped) items were counted as buffered forever, because the estimate was
+    /// produced minus consumed. After enough skips the buffer never looked drained and backpressure never ended.
+    /// </summary>
+    [Fact]
+    public async Task Skipped_items_do_not_keep_backpressure_active_after_the_consumer_catches_up()
+    {
+        await using var s = new BackpressureScenario(Configure(BackpressureStrategy.Sample, o => o.SampleRate = 2), Ct);
+        await s.StartAsync();
+        await s.PushAsync(2, 3, 4, 5, 6, 7, 8, 9, 10); // skips 7 and 9
+        foreach (var expected in new[] { 2, 3, 4, 5, 6, 8, 10 })
+            Assert.Equal(expected, await s.TakeAsync());  // buffer empty
+
+        await s.PushAsync(11);                          // buffer 0 <= low watermark 2: relief, delivered unsampled
+
+        Assert.Contains("buffer size 0 dropped below low watermark 2", s.Log.Single("Backpressure relief"));
+        Assert.Equal([1, 2, 3, 4, 5, 6, 8, 10, 11], await s.CompleteAndDrainAsync());
     }
 
     [Fact]
@@ -245,21 +297,22 @@ public class StreamingBackpressureBehaviorTests
     {
         await using var s = new BackpressureScenario(Configure(BackpressureStrategy.Block), Ct);
         await s.StartAsync();
-        await s.PushAsync(2, 3, 4);
+        await s.PushAsync(2, 3, 4, 5);
 
-        s.Source.Push(5);                    // estimate 4 >= low watermark 2: block
+        s.Source.Push(6);                    // buffer 4 > low watermark 2: block
         await s.Time.WaitForTimersAsync(1);
         await s.TakeAsync();
-        await s.TakeAsync();
-        await s.TakeAsync();                 // consumed 4: estimate 1
+        await s.TakeAsync();                 // buffer 2 = low watermark: released at the next poll
         s.Advance(TimeSpan.FromMilliseconds(100));
-        await s.Source.WaitUntilIdleAsync();
-        await s.PushAsync(6);                // estimate 2 <= low watermark: relief
+        await s.Source.WaitUntilIdleOrWaitingAsync(s.Time);
+        Assert.Equal(0, s.Time.ActiveTimers);
+        await s.TakeAsync();                 // buffer 5, 6
+        await s.PushAsync(7);                // buffer 2 <= low watermark: relief
 
         Assert.True(s.Log.Contains("Blocking producer"));
         Assert.False(s.Log.Contains("Block strategy timeout"));
         Assert.True(s.Log.Contains("Backpressure relief"));
-        Assert.Equal([1, 2, 3, 4, 5, 6], await s.CompleteAndDrainAsync());
+        Assert.Equal([1, 2, 3, 4, 5, 6, 7], await s.CompleteAndDrainAsync());
         Assert.Equal(0.1, s.Final("StrategySpecificMetrics.TotalBlockTimeSeconds"));
         Assert.Equal("Multiple", s.Final("StrategySpecificMetrics.BlockEvents"));
     }
@@ -269,30 +322,89 @@ public class StreamingBackpressureBehaviorTests
     {
         await using var s = new BackpressureScenario(Configure(BackpressureStrategy.Block), Ct);
         await s.StartAsync();
-        await s.PushAsync(2, 3, 4);
+        await s.PushAsync(2, 3, 4, 5);
 
-        s.Source.Push(5);
+        s.Source.Push(6);
         // Each 100ms poll is released with a 10s step: 10, 20, 30 (not yet over), 40 -> timeout
-        await s.Clock.RunAsync(s.Source.WaitUntilIdleAsync(), TimeSpan.FromSeconds(10));
+        await s.Time.RunAsync(s.Source.WaitUntilIdleAsync(), TimeSpan.FromSeconds(10));
 
         Assert.Equal(4, s.Log.Messages.Count(m => m.Contains("Blocking producer")));
         Assert.True(s.Log.Contains("Block strategy timeout"));
-        Assert.Equal([1, 2, 3, 4, 5], await s.CompleteAndDrainAsync());
+        Assert.Equal([1, 2, 3, 4, 5, 6], await s.CompleteAndDrainAsync());
         Assert.Equal(40.0, s.Final("StrategySpecificMetrics.TotalBlockTimeSeconds"));
     }
 
     [Fact]
     public async Task Block_strategy_without_blocking_reports_no_block_events()
     {
-        // Low watermark 0 is reached only after the 30s safety limit, so use a high one instead:
-        // the producer is never blocked because the estimate is below the low watermark.
+        // The producer is never blocked because the buffer is below the low watermark.
         await using var s = new BackpressureScenario(Configure(BackpressureStrategy.Block, o => o.LowWaterMarkThreshold = 0.9), Ct);
         await s.StartAsync();
-        await s.PushAsync(2, 3, 4, 5); // item 5 triggers backpressure, estimate 4 < low watermark 9
+        await s.PushAsync(2, 3, 4, 5, 6); // item 6 triggers backpressure, buffer 4 < low watermark 9
 
-        Assert.Equal([1, 2, 3, 4, 5], await s.CompleteAndDrainAsync());
+        Assert.Equal([1, 2, 3, 4, 5, 6], await s.CompleteAndDrainAsync());
         Assert.False(s.Log.Contains("Blocking producer"));
         Assert.Equal("None", s.Final("StrategySpecificMetrics.BlockEvents"));
+    }
+
+    /// <summary>
+    /// Regression: the buffer estimate counted the item being evaluated, so with a low watermark of 1 (or 0) the
+    /// Block strategy never saw the buffer drain and waited the 30s safety limit for every item.
+    /// High watermark 0 keeps backpressure on for every item; the consumer takes each item before the next.
+    /// </summary>
+    [Theory]
+    [InlineData(0.0)] // low watermark 0
+    [InlineData(0.1)] // low watermark 1
+    public async Task Block_strategy_does_not_wait_while_the_consumer_keeps_up(double lowWaterMarkThreshold)
+    {
+        await using var s = new BackpressureScenario(Configure(BackpressureStrategy.Block, o =>
+        {
+            o.HighWaterMarkThreshold = 0;
+            o.LowWaterMarkThreshold = lowWaterMarkThreshold;
+        }), Ct);
+
+        for (var i = 1; i <= 3; i++)
+        {
+            var take = s.TakeAsync();
+            s.Source.Push(i);
+            await s.Source.WaitUntilIdleOrWaitingAsync(s.Time);
+            Assert.Equal(0, s.Time.ActiveTimers); // producer was not blocked
+            Assert.Equal(i, await take);
+        }
+
+        Assert.True(s.Log.Contains("Backpressure triggered"));
+        Assert.False(s.Log.Contains("Blocking producer"));
+        Assert.Equal([1, 2, 3], await s.CompleteAndDrainAsync());
+        Assert.Equal(0.0, s.Final("StrategySpecificMetrics.TotalBlockTimeSeconds"));
+    }
+
+    /// <summary>Regression: with a low watermark of 0 or 1 a blocked producer was only released by the 30s limit.</summary>
+    [Theory]
+    [InlineData(0.0, 4)] // low watermark 0: released once all 4 buffered items are taken
+    [InlineData(0.1, 3)] // low watermark 1: released once 1 item is left
+    public async Task Block_strategy_releases_the_producer_once_the_buffer_reaches_a_small_low_watermark(
+        double lowWaterMarkThreshold, int takesToRelease)
+    {
+        await using var s = new BackpressureScenario(Configure(BackpressureStrategy.Block,
+            o => o.LowWaterMarkThreshold = lowWaterMarkThreshold), Ct);
+        await s.StartAsync();
+        await s.PushAsync(2, 3, 4, 5);
+
+        s.Source.Push(6);                                    // buffer 4: blocked
+        await s.Time.WaitForTimersAsync(1);
+        for (var i = 1; i < takesToRelease; i++) await s.TakeAsync();
+        s.Advance(TimeSpan.FromMilliseconds(100));
+        await s.Source.WaitUntilIdleOrWaitingAsync(s.Time);
+        Assert.Equal(1, s.Time.ActiveTimers);                // one above the low watermark: still blocked
+
+        await s.TakeAsync();
+        s.Advance(TimeSpan.FromMilliseconds(100));
+        await s.Source.WaitUntilIdleOrWaitingAsync(s.Time);
+        Assert.Equal(0, s.Time.ActiveTimers);                // released
+
+        Assert.Equal([1, 2, 3, 4, 5, 6], await s.CompleteAndDrainAsync());
+        Assert.False(s.Log.Contains("Block strategy timeout"));
+        Assert.Equal(0.2, s.Final("StrategySpecificMetrics.TotalBlockTimeSeconds"));
     }
 
     [Fact]
@@ -300,9 +412,9 @@ public class StreamingBackpressureBehaviorTests
     {
         await using var s = new BackpressureScenario(Configure((BackpressureStrategy)42), Ct);
         await s.StartAsync();
-        await s.PushAsync(2, 3, 4, 5, 6);
+        await s.PushAsync(2, 3, 4, 5, 6, 7);
 
-        Assert.Equal([1, 2, 3, 4, 5, 6], await s.CompleteAndDrainAsync());
+        Assert.Equal([1, 2, 3, 4, 5, 6, 7], await s.CompleteAndDrainAsync());
         Assert.Equal("42", s.Final("StrategySpecificMetrics.Strategy"));
     }
 
@@ -322,26 +434,28 @@ public class StreamingBackpressureBehaviorTests
         }), Ct);
         s.Gc.TotalMemory = 4096;
 
-        await s.StartAsync();                    // t=0, estimate 1: trigger declines
+        await s.StartAsync();                    // t=0, buffer 0: trigger declines
         s.Advance(TimeSpan.FromSeconds(2));
-        await s.PushAsync(2);                    // estimate 1: declines
-        await s.PushAsync(3);                    // estimate 2: activates
-        await s.PushAsync(4);                    // estimate 3 (> low watermark): already active
+        await s.PushAsync(2);                    // buffer 0: declines
+        await s.PushAsync(3);                    // buffer 1: declines
+        await s.PushAsync(4);                    // buffer 2: activates
+        await s.PushAsync(5);                    // buffer 3 (> low watermark): already active
 
         Assert.Single(s.Log.Messages, m => m.Contains("Custom backpressure trigger activated"));
-        Assert.Equal(4, seen.Count);
+        Assert.Equal([0, 0, 1, 2, 3], seen.Select(m => m.CurrentBufferSize));
         Assert.Equal(0, seen[0].ProducerRate);
         Assert.Equal(0, seen[0].ConsumerRate);
-        Assert.Equal(1.5, seen[2].ProducerRate);
-        Assert.Equal(0.5, seen[2].ConsumerRate);
-        Assert.Null(seen[2].BackpressureDuration);
-        Assert.Equal(TimeSpan.Zero, seen[3].BackpressureDuration);
+        Assert.Equal(2.0, seen[3].ProducerRate);
+        Assert.Equal(0.5, seen[3].ConsumerRate);
+        Assert.Null(seen[3].BackpressureDuration);
+        Assert.Equal(TimeSpan.Zero, seen[4].BackpressureDuration);
         Assert.All(seen, m => Assert.Equal(4096, m.MemoryUsage));
-        Assert.Equal(3, seen[3].CurrentBufferSize);
-        Assert.Equal(10, seen[3].MaxBufferSize);
-        Assert.Equal("Drop", seen[3].CustomMetrics["Strategy"]);
-        Assert.Equal(0L, seen[3].CustomMetrics["ItemsDropped"]);
-        Assert.Equal([1, 2, 3, 4], await s.CompleteAndDrainAsync());
+        Assert.Equal(10, seen[4].MaxBufferSize);
+        Assert.Equal("Drop", seen[4].CustomMetrics["Strategy"]);
+        Assert.Equal(0L, seen[4].CustomMetrics["ItemsDropped"]);
+        Assert.Equal(0L, seen[4].CustomMetrics["ItemsSampled"]);
+        Assert.Equal(0L, seen[4].CustomMetrics["ItemsSkippedBySampling"]);
+        Assert.Equal([1, 2, 3, 4, 5], await s.CompleteAndDrainAsync());
     }
 
     [Fact]
@@ -354,25 +468,25 @@ public class StreamingBackpressureBehaviorTests
         var start = s.Time.GetUtcNow().UtcDateTime;
 
         await s.StartAsync();                    // monitoring at t=0, backpressure inactive
-        await s.PushAsync(2, 3, 4, 5);           // triggered at t=0; monitoring skipped (< 5s)
+        await s.PushAsync(2, 3, 4, 5, 6);        // triggered at t=0; monitoring skipped (< 5s)
         Assert.Empty(contexts);
 
         s.Advance(TimeSpan.FromSeconds(5));
-        await s.PushAsync(6);
+        await s.PushAsync(7);
 
         var context = Assert.Single(contexts);
         Assert.Equal(BackpressureStrategy.Buffer, context.Strategy);
         Assert.Equal(typeof(BackpressureControlledStream), context.RequestType);
         Assert.Equal(start, context.TriggeredAt);
-        Assert.Equal(5, context.Metrics.CurrentBufferSize);
+        Assert.Equal(6, context.Metrics.CurrentBufferSize); // items 2..7
         Assert.Equal(TimeSpan.FromSeconds(5), context.Metrics.BackpressureDuration);
-        Assert.Equal(1.2, context.Metrics.ProducerRate, 3);
+        Assert.Equal(1.4, context.Metrics.ProducerRate, 3);
         Assert.Equal(0.2, context.Metrics.ConsumerRate, 3);
         Assert.Equal(1234, context.Metrics.MemoryUsage);
         Assert.Equal(2, s.Log.Messages.Count(m => m.Contains("Backpressure monitoring")));
-        Assert.Contains("Buffer=5/10", s.Log.Messages.Last(m => m.Contains("Backpressure monitoring")));
+        Assert.Contains("Buffer=6/10", s.Log.Messages.Last(m => m.Contains("Backpressure monitoring")));
 
-        Assert.Equal([1, 2, 3, 4, 5, 6], await s.CompleteAndDrainAsync());
+        Assert.Equal([1, 2, 3, 4, 5, 6, 7], await s.CompleteAndDrainAsync());
     }
 
     [Fact]
@@ -381,14 +495,14 @@ public class StreamingBackpressureBehaviorTests
         await using var s = new BackpressureScenario(Configure(BackpressureStrategy.Buffer,
             o => o.CustomBackpressureHandler = _ => throw new InvalidOperationException("handler failed")), Ct);
         await s.StartAsync();
-        await s.PushAsync(2, 3, 4, 5);
+        await s.PushAsync(2, 3, 4, 5, 6);
         s.Advance(TimeSpan.FromSeconds(5));
-        await s.PushAsync(6);
+        await s.PushAsync(7);
 
         var error = Assert.Single(s.Log.Entries, e => e.Message.Contains("Custom backpressure handler failed"));
         Assert.Equal(LogLevel.Error, error.Level);
         Assert.Equal("handler failed", error.Exception?.Message);
-        Assert.Equal([1, 2, 3, 4, 5, 6], await s.CompleteAndDrainAsync());
+        Assert.Equal([1, 2, 3, 4, 5, 6, 7], await s.CompleteAndDrainAsync());
     }
 
     [Fact]

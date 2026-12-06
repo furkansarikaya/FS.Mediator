@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using FS.Mediator.Extensions;
+using FS.Mediator.Features.Backpressure.Models.Enums;
 using FS.Mediator.Features.Backpressure.Models.Options;
 using FS.Mediator.Features.StreamHandling.Core;
 using Microsoft.Extensions.DependencyInjection;
@@ -52,6 +53,9 @@ public sealed class ControlledSource
 
     public bool Disposed => Volatile.Read(ref _disposed) == 1;
 
+    /// <summary>True once the producer has processed every pushed item and asks for the next one.</summary>
+    public bool Idle => Requested > Volatile.Read(ref _pushed);
+
     public async IAsyncEnumerable<int> Stream([EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         try
@@ -81,18 +85,22 @@ public sealed class ControlledSource
         _items.Writer.TryWrite(item);
     }
 
-    /// <summary>Hands one item to the producer and waits until the producer has finished processing it.</summary>
-    public async Task PushAsync(int item)
-    {
-        Push(item);
-        await WaitUntilIdleAsync();
-    }
-
     /// <summary>Waits until the producer has processed every pushed item and asks for the next one.</summary>
     public Task WaitUntilIdleAsync()
     {
         var pushed = Volatile.Read(ref _pushed);
         return TestTimeProvider.WaitUntilAsync(() => Requested > pushed, $"producer idle after {pushed} item(s)");
+    }
+
+    /// <summary>
+    /// Waits until the producer has either processed every pushed item or is waiting on a timer (Throttle delay,
+    /// Block poll, Buffer timeout). Lets a test assert that the producer did not wait without hanging if it does.
+    /// </summary>
+    public Task WaitUntilIdleOrWaitingAsync(TestTimeProvider time)
+    {
+        var pushed = Volatile.Read(ref _pushed);
+        return TestTimeProvider.WaitUntilAsync(() => Requested > pushed || time.ActiveTimers > 0,
+            $"producer idle after {pushed} item(s) or waiting on a timer");
     }
 
     public void Complete() => _items.Writer.Complete();
@@ -101,48 +109,6 @@ public sealed class ControlledSource
     {
         _failure = exception;
         _items.Writer.Complete();
-    }
-}
-
-/// <summary>
-/// Wraps <see cref="TestTimeProvider"/> so that creating a timer and advancing time never interleave.
-/// <see cref="TestTimeProvider.CreateTimer"/> counts a timer as active before the underlying fake timer is
-/// registered; advancing in that window registers the timer relative to the already advanced clock, and it
-/// then fires late or never. Holding one lock for both operations closes that window.
-/// </summary>
-public sealed class SerializedClock(TestTimeProvider inner) : TimeProvider
-{
-    private readonly Lock _gate = new();
-
-    public TestTimeProvider Inner => inner;
-
-    public override DateTimeOffset GetUtcNow() => inner.GetUtcNow();
-
-    public override long GetTimestamp() => inner.GetTimestamp();
-
-    public override long TimestampFrequency => inner.TimestampFrequency;
-
-    public override TimeZoneInfo LocalTimeZone => inner.LocalTimeZone;
-
-    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-    {
-        lock (_gate) return inner.CreateTimer(callback, state, dueTime, period);
-    }
-
-    public void Advance(TimeSpan amount)
-    {
-        lock (_gate) inner.Advance(amount);
-    }
-
-    /// <summary>Same contract as <see cref="TestTimeProvider.RunAsync(Task, TimeSpan)"/>, advancing through the lock.</summary>
-    public async Task RunAsync(Task task, TimeSpan step)
-    {
-        while (!task.IsCompleted)
-        {
-            await TestTimeProvider.WaitUntilAsync(() => task.IsCompleted || inner.ActiveTimers > 0, "task completion or a pending timer");
-            if (!task.IsCompleted) Advance(step);
-        }
-        await task;
     }
 }
 
@@ -227,7 +193,9 @@ public sealed class CapturingLoggerProvider : ILoggerProvider
 /// </summary>
 public sealed class BackpressureScenario : IAsyncDisposable
 {
+    private readonly CancellationTokenSource _cts;
     private readonly IAsyncEnumerator<int> _consumer;
+    private Task<bool>? _pendingMove;
 
     public BackpressureScenario(Action<BackpressureOptions> configure, CancellationToken cancellationToken)
     {
@@ -235,21 +203,20 @@ public sealed class BackpressureScenario : IAsyncDisposable
         {
             s.AddStreamingBackpressureBehavior(configure);
             s.AddLogging(b => b.SetMinimumLevel(LogLevel.Trace).AddProvider(Log));
-            s.AddSingleton<TimeProvider>(sp => new SerializedClock(sp.GetRequiredService<TestTimeProvider>()));
         });
         Options = Host.Services.GetRequiredService<BackpressureOptions>();
-        Clock = (SerializedClock)Host.Services.GetRequiredService<TimeProvider>();
-        _consumer = Host.Mediator.CreateStream(new BackpressureControlledStream(Source), cancellationToken)
+        // Own token so that disposing a scenario with a consumer still waiting (a failed assertion) unwinds the
+        // stream instead of failing with NotSupportedException and hiding the assertion.
+        _cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        _consumer = Host.Mediator.CreateStream(new BackpressureControlledStream(Source), _cts.Token)
             .GetAsyncEnumerator(CancellationToken.None);
     }
 
     public TestHarness Host { get; }
+    /// <summary>The fake clock injected into the behavior.</summary>
     public TestTimeProvider Time => Host.Time;
 
-    /// <summary>The clock injected into the behavior; advance time through it, never through <see cref="Time"/>.</summary>
-    public SerializedClock Clock { get; }
-
-    public void Advance(TimeSpan amount) => Clock.Advance(amount);
+    public void Advance(TimeSpan amount) => Time.Advance(amount);
     public FakeGarbageCollector Gc => Host.Gc;
     public BackpressureOptions Options { get; }
     public ControlledSource Source { get; } = new();
@@ -259,22 +226,29 @@ public sealed class BackpressureScenario : IAsyncDisposable
     /// <summary>Starts the stream: item <paramref name="first"/> is produced and immediately consumed.</summary>
     public async Task StartAsync(int first = 1)
     {
-        var move = _consumer.MoveNextAsync().AsTask();
-        await Source.PushAsync(first);
-        Assert.True(await move);
-        Received.Add(_consumer.Current);
+        var take = TakeAsync();
+        await PushAsync(first);
+        await take;
     }
 
-    /// <summary>Pushes items one at a time, each fully processed by the producer before the next.</summary>
+    /// <summary>
+    /// Pushes items one at a time, each fully processed by the producer before the next. Fails at once (instead of
+    /// timing out) if the producer starts waiting on a timer, i.e. throttles or blocks the item.
+    /// </summary>
     public async Task PushAsync(params int[] items)
     {
-        foreach (var item in items) await Source.PushAsync(item);
+        foreach (var item in items)
+        {
+            Source.Push(item);
+            await Source.WaitUntilIdleOrWaitingAsync(Time);
+            Assert.True(Source.Idle, $"Producer is waiting on a timer while processing item {item}.");
+        }
     }
 
     /// <summary>Consumes exactly one item.</summary>
     public async Task<int> TakeAsync()
     {
-        Assert.True(await _consumer.MoveNextAsync());
+        Assert.True(await MoveNextAsync());
         Received.Add(_consumer.Current);
         return _consumer.Current;
     }
@@ -283,7 +257,7 @@ public sealed class BackpressureScenario : IAsyncDisposable
     public async Task<List<int>> CompleteAndDrainAsync()
     {
         Source.Complete();
-        while (await _consumer.MoveNextAsync()) Received.Add(_consumer.Current);
+        while (await MoveNextAsync()) Received.Add(_consumer.Current);
         return Received;
     }
 
@@ -293,7 +267,47 @@ public sealed class BackpressureScenario : IAsyncDisposable
     /// <summary>Value from the "Final backpressure statistics".</summary>
     public object? Final(string path) => Log.Stat("Final backpressure statistics", path);
 
-    public ValueTask<bool> MoveNextAsync() => _consumer.MoveNextAsync();
+    public ValueTask<bool> MoveNextAsync()
+    {
+        var move = _consumer.MoveNextAsync().AsTask();
+        _pendingMove = move;
+        return new ValueTask<bool>(move);
+    }
 
-    public ValueTask DisposeAsync() => _consumer.DisposeAsync();
+    public async ValueTask DisposeAsync()
+    {
+        if (_pendingMove is { IsCompleted: false } pending)
+        {
+            await _cts.CancelAsync();
+            try { await pending; } catch (OperationCanceledException) { }
+        }
+        await _consumer.DisposeAsync();
+        _cts.Dispose();
+    }
+}
+
+/// <summary>
+/// Runs one throw-away backpressure stream before a test class starts. The first stream in a process pays for
+/// JIT compilation and type loading (DI container, mediator dispatch, channels, logging): about 75-100ms, charged
+/// to whichever test happens to run first, or to any test run on its own. Paying it in the class fixture keeps
+/// every test's duration the same whatever the order or filter.
+/// </summary>
+public sealed class BackpressureWarmUp : IAsyncLifetime
+{
+    public async ValueTask InitializeAsync()
+    {
+        await using var s = new BackpressureScenario(o =>
+        {
+            o.Strategy = BackpressureStrategy.Sample;
+            o.MaxBufferSize = 4;
+            o.HighWaterMarkThreshold = 0.5;
+            o.LowWaterMarkThreshold = 0;
+        }, CancellationToken.None);
+        await s.StartAsync();
+        await s.PushAsync(2, 3, 4, 5);
+        await s.CompleteAndDrainAsync();
+        _ = s.Completion("ItemsSampled");
+    }
+
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }

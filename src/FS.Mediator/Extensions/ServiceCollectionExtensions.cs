@@ -871,11 +871,13 @@ public static class ServiceCollectionExtensions
     /// <param name="services">The service collection to add the behavior to.</param>
     /// <param name="configureOptions">Optional configuration action to customize backpressure handling.</param>
     /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The configured options contain an invalid value.</exception>
     public static IServiceCollection AddStreamingBackpressureBehavior(this IServiceCollection services,
         Action<BackpressureOptions>? configureOptions = null)
     {
         var options = new BackpressureOptions();
         configureOptions?.Invoke(options);
+        options.Validate();
         
         services.AddSingleton(options);
         return services.AddStreamingPipelineBehavior(typeof(StreamingBackpressureBehavior<,>));

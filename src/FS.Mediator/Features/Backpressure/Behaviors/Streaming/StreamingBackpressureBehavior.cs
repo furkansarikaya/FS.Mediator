@@ -39,6 +39,8 @@ namespace FS.Mediator.Features.Backpressure.Behaviors.Streaming;
 /// <param name="options">Backpressure configuration.</param>
 /// <param name="timeProvider">Clock and timer source; defaults to <see cref="TimeProvider.System"/>.</param>
 /// <param name="garbageCollector">Memory usage source for metrics; defaults to <see cref="SystemGarbageCollector.Instance"/>.</param>
+/// <exception cref="ArgumentOutOfRangeException"><paramref name="options"/> contains an invalid value
+/// (see <see cref="BackpressureOptions"/>).</exception>
 public class StreamingBackpressureBehavior<TRequest, TResponse>(
     ILogger<StreamingBackpressureBehavior<TRequest, TResponse>> logger,
     BackpressureOptions options,
@@ -53,11 +55,24 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
     private static readonly TimeSpan BlockTimeout = TimeSpan.FromSeconds(30);
 
     private readonly ILogger<StreamingBackpressureBehavior<TRequest, TResponse>> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-    private readonly BackpressureOptions _options = options ?? throw new ArgumentNullException(nameof(options));
+    private readonly BackpressureOptions _options = ValidOptions(options);
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     private readonly IGarbageCollector _gc = garbageCollector ?? SystemGarbageCollector.Instance;
 
     private DateTime UtcNow => _timeProvider.GetUtcNow().UtcDateTime;
+
+    private static BackpressureOptions ValidOptions(BackpressureOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        options.Validate();
+        return options;
+    }
+
+    /// <summary>
+    /// Items written to the buffer and not yet taken by the consumer. Read by the producer while it decides
+    /// about the next item, so that item is not counted, and neither are items that were dropped or skipped.
+    /// </summary>
+    private static long BufferedItems(BackpressureSession session) => session.ItemsWritten - session.ItemsConsumed;
 
     /// <inheritdoc />
     public async IAsyncEnumerable<TResponse> HandleAsync(
@@ -126,6 +141,7 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
                             session.ItemsDropped++;
                             continue;
                         }
+                        session.ItemsWritten++;
                     }
                     else
                     {
@@ -138,6 +154,7 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
                         };
                         
                         await writer.WriteAsync(wrapper, producerToken).ConfigureAwait(false);
+                        session.ItemsWritten++;
                     }
                     
                     // Perform periodic monitoring and metrics collection
@@ -215,7 +232,7 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
     private Task<bool> ShouldApplyBackpressureAsync(BackpressureSession session)
     {
         // First, check the basic buffer size threshold
-        var currentBufferEstimate = session.ItemsProduced - session.ItemsConsumed;
+        var currentBufferEstimate = BufferedItems(session);
         
         // Primary trigger: buffer size approaching capacity
         if (currentBufferEstimate >= session.HighWaterMark)
@@ -360,7 +377,7 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
         ChannelWriter<BackpressureWrapper<TResponse>> writer, 
         CancellationToken cancellationToken)
     {
-        var currentBufferEstimate = session.ItemsProduced - session.ItemsConsumed;
+        var currentBufferEstimate = BufferedItems(session);
         
         // Decide whether to drop based on buffer pressure and configuration
         var shouldDrop = currentBufferEstimate >= session.MaxBufferSize;
@@ -407,7 +424,7 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
         ChannelWriter<BackpressureWrapper<TResponse>> writer, 
         CancellationToken cancellationToken)
     {
-        var currentBufferEstimate = session.ItemsProduced - session.ItemsConsumed;
+        var currentBufferEstimate = BufferedItems(session);
         
         // Calculate delay based on buffer pressure
         // More pressure = longer delay, up to the maximum configured delay
@@ -455,7 +472,7 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
         {
             _logger.LogDebug("Sampling: skipping item {SequenceNumber} for session {SessionId} (rate: 1/{SampleRate})",
                 session.ItemsProduced, session.SessionId, _options.SampleRate);
-            session.ItemsSampled++;
+            session.ItemsSkippedBySampling++;
             return false; // Item not processed
         }
         
@@ -470,6 +487,7 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
         };
         
         await writer.WriteAsync(wrapper, cancellationToken).ConfigureAwait(false);
+        session.ItemsSampled++;
         return true;
     }
     
@@ -484,10 +502,11 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
         ChannelWriter<BackpressureWrapper<TResponse>> writer, 
         CancellationToken cancellationToken)
     {
-        // Wait until buffer pressure reduces significantly
+        // Wait until the consumer has drained the buffer down to the low watermark (the same level that
+        // relieves backpressure), so a low watermark of 0 means "until the buffer is empty"
         var startTime = UtcNow;
         
-        while (session.ItemsProduced - session.ItemsConsumed >= session.LowWaterMark)
+        while (BufferedItems(session) > session.LowWaterMark)
         {
             _logger.LogDebug("Blocking producer for session {SessionId} - waiting for consumer to catch up", session.SessionId);
             
@@ -546,7 +565,7 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
         // Log current status if detailed metrics are enabled
         if (_options.CollectDetailedMetrics)
         {
-            var currentBuffer = session.ItemsProduced - session.ItemsConsumed;
+            var currentBuffer = BufferedItems(session);
             var bufferUtilization = (double)currentBuffer / session.MaxBufferSize;
             
             _logger.LogDebug("Backpressure monitoring for session {SessionId}: " +
@@ -589,7 +608,7 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
     {
         var now = UtcNow;
         var duration = now - session.StartTime;
-        var currentBuffer = (int)(session.ItemsProduced - session.ItemsConsumed);
+        var currentBuffer = (int)BufferedItems(session);
         
         var producerRate = duration.TotalSeconds > 0 ? session.ItemsProduced / duration.TotalSeconds : 0;
         var consumerRate = duration.TotalSeconds > 0 ? session.ItemsConsumed / duration.TotalSeconds : 0;
@@ -612,6 +631,7 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
                 ["Strategy"] = session.Strategy.ToString(),
                 ["ItemsDropped"] = session.ItemsDropped,
                 ["ItemsSampled"] = session.ItemsSampled,
+                ["ItemsSkippedBySampling"] = session.ItemsSkippedBySampling,
                 ["TotalThrottleDelay"] = session.TotalThrottleDelay,
                 ["TotalBlockTime"] = session.TotalBlockTime
             }
@@ -632,6 +652,7 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
             ItemsConsumed = session.ItemsConsumed,
             ItemsDropped = session.ItemsDropped,
             ItemsSampled = session.ItemsSampled,
+            ItemsSkippedBySampling = session.ItemsSkippedBySampling,
             BackpressureActiveTime = session.TotalBackpressureTime.TotalSeconds,
             TotalThrottleDelay = session.TotalThrottleDelay.TotalSeconds,
             TotalBlockTime = session.TotalBlockTime.TotalSeconds,
@@ -742,6 +763,7 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
             BackpressureStrategy.Sample => new
             {
                 ItemsSampled = session.ItemsSampled,
+                ItemsSkippedBySampling = session.ItemsSkippedBySampling,
                 SampleRate = _options.SampleRate,
                 EffectiveSamplePercentage = session.ItemsProduced > 0 ? (double)session.ItemsSampled / session.ItemsProduced : 0
             },
@@ -792,6 +814,9 @@ internal class BackpressureSession
     public long ItemsProduced { get; set; }
     public DateTime LastProducerActivity { get; set; }
     
+    // Items handed to the buffer (produced minus dropped/skipped; the item being decided on is not included)
+    public long ItemsWritten { get; set; }
+    
     // Consumption metrics  
     public long ItemsConsumed { get; set; }
     public DateTime LastConsumerActivity { get; set; }
@@ -804,7 +829,10 @@ internal class BackpressureSession
     
     // Strategy-specific metrics
     public long ItemsDropped { get; set; }
+    // Items kept (delivered) by the Sample strategy while backpressure was active
     public long ItemsSampled { get; set; }
+    // Items discarded by the Sample strategy; also counted in ItemsDropped
+    public long ItemsSkippedBySampling { get; set; }
     public TimeSpan TotalThrottleDelay { get; set; }
     public TimeSpan TotalBlockTime { get; set; }
     

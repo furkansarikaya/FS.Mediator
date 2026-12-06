@@ -45,6 +45,7 @@ public class BackpressureOptions
     /// - Huge objects (videos, large files): 100-1,000 items
     /// 
     /// Remember: It's better to trigger backpressure early than to run out of memory!
+    /// Must be at least 1.
     /// </summary>
     public int MaxBufferSize { get; set; } = 10_000;
     
@@ -55,6 +56,7 @@ public class BackpressureOptions
     /// 
     /// Example: With MaxBufferSize=10,000 and HighWaterMark=0.8, backpressure starts at 8,000 items.
     /// This gives your system time to react gracefully rather than hitting a hard wall.
+    /// Must be zero or greater; values above 1 put the trigger beyond the buffer capacity.
     /// </summary>
     public double HighWaterMarkThreshold { get; set; } = 0.8; // 80%
     
@@ -65,6 +67,8 @@ public class BackpressureOptions
     /// 
     /// This prevents "flapping" - rapidly turning backpressure on and off, which can cause instability.
     /// Think of it like a thermostat with a dead zone to prevent constant cycling.
+    /// The Block strategy holds the producer until the buffer is at or below this level.
+    /// Must be zero or greater.
     /// </summary>
     public double LowWaterMarkThreshold { get; set; } = 0.5; // 50%
     
@@ -93,6 +97,7 @@ public class BackpressureOptions
     /// - System stability is more important than data completeness
     /// 
     /// Example: SampleRate=5 means process 1 out of every 5 items (20% of data)
+    /// Must be at least 1.
     /// </summary>
     public int SampleRate { get; set; } = 2;
     
@@ -201,4 +206,24 @@ public class BackpressureOptions
     /// - Troubleshooting performance issues
     /// </summary>
     public bool CollectDetailedMetrics { get; set; } = true;
+
+    /// <summary>
+    /// Throws <see cref="ArgumentOutOfRangeException"/> for values the behavior cannot work with
+    /// (a non-positive buffer size or sample rate, a negative or NaN watermark threshold).
+    /// </summary>
+    internal void Validate()
+    {
+        if (MaxBufferSize < 1)
+            throw new ArgumentOutOfRangeException(nameof(MaxBufferSize), MaxBufferSize,
+                "Backpressure MaxBufferSize must be at least 1.");
+        if (SampleRate < 1)
+            throw new ArgumentOutOfRangeException(nameof(SampleRate), SampleRate,
+                "Backpressure SampleRate must be at least 1 (1 = keep every item, 2 = every other item, ...).");
+        if (!(HighWaterMarkThreshold >= 0))
+            throw new ArgumentOutOfRangeException(nameof(HighWaterMarkThreshold), HighWaterMarkThreshold,
+                "Backpressure HighWaterMarkThreshold must be a fraction of MaxBufferSize that is zero or greater.");
+        if (!(LowWaterMarkThreshold >= 0))
+            throw new ArgumentOutOfRangeException(nameof(LowWaterMarkThreshold), LowWaterMarkThreshold,
+                "Backpressure LowWaterMarkThreshold must be a fraction of MaxBufferSize that is zero or greater.");
+    }
 }

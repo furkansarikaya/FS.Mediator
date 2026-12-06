@@ -9,7 +9,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace FS.Mediator.Tests.Backpressure;
 
 /// <summary>Registration, presets, constructor guards and model defaults.</summary>
-public class BackpressureConfigurationTests
+public class BackpressureConfigurationTests : IClassFixture<BackpressureWarmUp>
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -29,6 +29,60 @@ public class BackpressureConfigurationTests
             () => new StreamingBackpressureBehavior<BackpressureNumbers, int>(null!, new BackpressureOptions()));
         Assert.Throws<ArgumentNullException>("options",
             () => new StreamingBackpressureBehavior<BackpressureNumbers, int>(logger, null!));
+    }
+
+    public static TheoryData<string, Action<BackpressureOptions>> InvalidOptions => new()
+    {
+        { nameof(BackpressureOptions.MaxBufferSize), o => o.MaxBufferSize = 0 },
+        { nameof(BackpressureOptions.MaxBufferSize), o => o.MaxBufferSize = -1 },
+        { nameof(BackpressureOptions.SampleRate), o => o.SampleRate = 0 },
+        { nameof(BackpressureOptions.SampleRate), o => o.SampleRate = -2 },
+        { nameof(BackpressureOptions.HighWaterMarkThreshold), o => o.HighWaterMarkThreshold = -0.1 },
+        { nameof(BackpressureOptions.HighWaterMarkThreshold), o => o.HighWaterMarkThreshold = double.NaN },
+        { nameof(BackpressureOptions.LowWaterMarkThreshold), o => o.LowWaterMarkThreshold = -0.1 },
+        { nameof(BackpressureOptions.LowWaterMarkThreshold), o => o.LowWaterMarkThreshold = double.NaN },
+    };
+
+    /// <summary>
+    /// Regression: SampleRate 0 crashed the producer with DivideByZeroException under pressure and MaxBufferSize 0
+    /// failed only when a stream started; a negative low watermark made Block wait 30s for every item.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(InvalidOptions))]
+    public void Constructor_rejects_invalid_options(string paramName, Action<BackpressureOptions> configure)
+    {
+        var options = new BackpressureOptions();
+        configure(options);
+
+        var ex = Assert.Throws<ArgumentOutOfRangeException>(paramName, () =>
+            new StreamingBackpressureBehavior<BackpressureNumbers, int>(
+                NullLogger<StreamingBackpressureBehavior<BackpressureNumbers, int>>.Instance, options));
+        Assert.Contains("Backpressure " + paramName, ex.Message);
+    }
+
+    [Theory]
+    [MemberData(nameof(InvalidOptions))]
+    public void Registration_rejects_invalid_options(string paramName, Action<BackpressureOptions> configure)
+    {
+        var services = new ServiceCollection();
+
+        Assert.Throws<ArgumentOutOfRangeException>(paramName, () => services.AddStreamingBackpressureBehavior(configure));
+        Assert.Empty(services);
+    }
+
+    [Fact]
+    public async Task Smallest_valid_values_are_accepted()
+    {
+        var host = TestHost.Build(s => s.AddStreamingBackpressureBehavior(o =>
+        {
+            o.MaxBufferSize = 1;
+            o.SampleRate = 1;
+            o.HighWaterMarkThreshold = 0;
+            o.LowWaterMarkThreshold = 0;
+            o.Strategy = BackpressureStrategy.Sample;
+        }));
+
+        Assert.Equal([1, 2, 3], await ToListAsync(host.Mediator.CreateStream(new BackpressureNumbers(3), Ct)));
     }
 
     [Fact]
