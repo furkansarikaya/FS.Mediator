@@ -1517,7 +1517,7 @@ public static class ServiceCollectionExtensions
 
             foreach (var interfaceType in interfaces)
             {
-                services.AddScoped(interfaceType, handlerType);
+                services.TryAddEnumerable(ServiceDescriptor.Scoped(interfaceType, handlerType));
             }
         }
     }
@@ -1547,13 +1547,13 @@ public static class ServiceCollectionExtensions
             // Register typed interceptors
             foreach (var interfaceType in interfaces)
             {
-                services.AddScoped(interfaceType, interceptorType);
+                services.TryAddEnumerable(ServiceDescriptor.Scoped(interfaceType, interceptorType));
             }
 
             // Register global interceptors
             foreach (var interfaceType in globalInterfaces)
             {
-                services.AddScoped(interfaceType, interceptorType);
+                services.TryAddEnumerable(ServiceDescriptor.Scoped(interfaceType, interceptorType));
             }
         }
     }
@@ -1566,7 +1566,7 @@ public static class ServiceCollectionExtensions
     {
         return assemblies
             .SelectMany(assembly => assembly.GetTypes())
-            .Where(type => type is { IsClass: true, IsAbstract: false })
+            .Where(type => type is { IsClass: true, IsAbstract: false, IsGenericTypeDefinition: false })
             .Where(type => type.GetInterfaces()
                 .Any(i => i.IsGenericType && 
                          (i.GetGenericTypeDefinition() == typeof(IRequestHandler<,>) ||
@@ -1582,7 +1582,7 @@ public static class ServiceCollectionExtensions
     {
         return assemblies
             .SelectMany(assembly => assembly.GetTypes())
-            .Where(type => type is { IsClass: true, IsAbstract: false })
+            .Where(type => type is { IsClass: true, IsAbstract: false, IsGenericTypeDefinition: false })
             .Where(type => type.GetInterfaces()
                 .Any(i => (i.IsGenericType &&
                           (i.GetGenericTypeDefinition() == typeof(IRequestInterceptor<,>) ||
@@ -1600,7 +1600,7 @@ public static class ServiceCollectionExtensions
     {
         var validatorTypes = assemblies
             .SelectMany(assembly => assembly.GetTypes())
-            .Where(type => type is { IsClass: true, IsAbstract: false })
+            .Where(type => type is { IsClass: true, IsAbstract: false, IsGenericTypeDefinition: false })
             .Where(type => type.GetInterfaces()
                 .Any(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IValidator<>)));
 
@@ -1612,7 +1612,7 @@ public static class ServiceCollectionExtensions
 
             foreach (var interfaceType in interfaces)
             {
-                services.AddScoped(interfaceType, validatorType);
+                services.TryAddEnumerable(ServiceDescriptor.Scoped(interfaceType, validatorType));
             }
         }
     }
@@ -1626,7 +1626,7 @@ public static class ServiceCollectionExtensions
     {
         var handlerTypes = assemblies
             .SelectMany(assembly => assembly.GetTypes())
-            .Where(type => type is { IsClass: true, IsAbstract: false })
+            .Where(type => type is { IsClass: true, IsAbstract: false, IsGenericTypeDefinition: false })
             .Where(type => type.GetInterfaces()
                 .Any(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IExceptionHandler<,,>)));
 
@@ -1638,7 +1638,7 @@ public static class ServiceCollectionExtensions
 
             foreach (var interfaceType in interfaces)
             {
-                services.AddScoped(interfaceType, handlerType);
+                services.TryAddEnumerable(ServiceDescriptor.Scoped(interfaceType, handlerType));
             }
         }
     }
@@ -1653,7 +1653,7 @@ public static class ServiceCollectionExtensions
     {
         var processorTypes = assemblies
             .SelectMany(assembly => assembly.GetTypes())
-            .Where(type => type is { IsClass: true, IsAbstract: false })
+            .Where(type => type is { IsClass: true, IsAbstract: false, IsGenericTypeDefinition: false })
             .Where(type => type.GetInterfaces()
                 .Any(i => i.IsGenericType &&
                          (i.GetGenericTypeDefinition() == typeof(IRequestPreProcessor<>) ||
@@ -1669,7 +1669,7 @@ public static class ServiceCollectionExtensions
 
             foreach (var interfaceType in interfaces)
             {
-                services.AddScoped(interfaceType, processorType);
+                services.TryAddEnumerable(ServiceDescriptor.Scoped(interfaceType, processorType));
             }
         }
     }
