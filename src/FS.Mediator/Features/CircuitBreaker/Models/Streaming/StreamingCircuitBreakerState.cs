@@ -16,7 +16,10 @@ public class StreamingCircuitBreakerState(StreamingCircuitBreakerOptions options
     private DateTime UtcNow => _timeProvider.GetUtcNow().UtcDateTime;
 
     private readonly Lock _stateLock = new();
-    private readonly Queue<StreamingOperationResult> _streamHistory = new();
+    // Outcomes inside the sampling window, oldest first, plus a running failure count: deciding whether to
+    // trip is O(1) instead of re-scanning the whole window on every stream (guarded by _stateLock).
+    private readonly Queue<(bool Success, DateTime Timestamp)> _streamHistory = new();
+    private int _failureCount;
     
     private CircuitState _currentState = CircuitState.Closed;
     private DateTime _lastStateChangeTime = (timeProvider ?? TimeProvider.System).GetUtcNow().UtcDateTime;
@@ -93,15 +96,8 @@ public class StreamingCircuitBreakerState(StreamingCircuitBreakerOptions options
             // For streaming, consider partial success
             var effectiveSuccess = success || options.PartialSuccessThreshold > 0 && metrics.ItemCount >= options.PartialSuccessThreshold;
 
-            var result = new StreamingOperationResult
-            {
-                Success = effectiveSuccess,
-                Timestamp = UtcNow,
-                ItemCount = metrics.ItemCount,
-                Duration = metrics.Duration ?? TimeSpan.Zero
-            };
-            
-            _streamHistory.Enqueue(result);
+            _streamHistory.Enqueue((effectiveSuccess, UtcNow));
+            if (!effectiveSuccess) _failureCount++;
             CleanupOldStreams();
 
             switch (_currentState)
@@ -149,15 +145,13 @@ public class StreamingCircuitBreakerState(StreamingCircuitBreakerOptions options
 
     private bool ShouldTripCircuit()
     {
-        var recentStreams = _streamHistory.ToArray();
-        
-        if (recentStreams.Length < options.MinimumThroughput)
+        var total = _streamHistory.Count;
+        if (total < options.MinimumThroughput)
         {
             return false;
         }
 
-        var failureCount = recentStreams.Count(s => !s.Success);
-        var failurePercentage = (double)failureCount / recentStreams.Length * 100;
+        var failurePercentage = (double)_failureCount / total * 100;
 
         return failurePercentage >= options.FailureThresholdPercentage;
     }
@@ -166,9 +160,10 @@ public class StreamingCircuitBreakerState(StreamingCircuitBreakerOptions options
     {
         var cutoff = UtcNow - options.SamplingDuration;
         
-        while (_streamHistory.Count > 0 && _streamHistory.Peek().Timestamp < cutoff)
+        while (_streamHistory.TryPeek(out var result) && result.Timestamp < cutoff)
         {
             _streamHistory.Dequeue();
+            if (!result.Success) _failureCount--;
         }
     }
 
@@ -192,13 +187,7 @@ public class StreamingCircuitBreakerState(StreamingCircuitBreakerOptions options
         _lastStateChangeTime = UtcNow;
         _halfOpenStreamCount = 0;
         _streamHistory.Clear(); // Start fresh
+        _failureCount = 0;
     }
 
-    private class StreamingOperationResult
-    {
-        public bool Success { get; set; }
-        public DateTime Timestamp { get; set; }
-        public long ItemCount { get; set; }
-        public TimeSpan Duration { get; set; }
-    }
 }

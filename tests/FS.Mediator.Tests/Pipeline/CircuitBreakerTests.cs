@@ -63,6 +63,15 @@ public sealed class IgnoredInHalfOpenProbeHandler(CallLog log) : BreakerProbeHan
 public sealed record SamplingProbe(Outcome Outcome, TaskCompletionSource? Gate) : BreakerProbe(Outcome, Gate), IBreakerProbe<SamplingProbe>
 { public static SamplingProbe Create(Outcome outcome, TaskCompletionSource? gate) => new(outcome, gate); }
 public sealed class SamplingProbeHandler(CallLog log) : BreakerProbeHandler<SamplingProbe>(log);
+public sealed record ExpiredSuccessProbe(Outcome Outcome, TaskCompletionSource? Gate) : BreakerProbe(Outcome, Gate), IBreakerProbe<ExpiredSuccessProbe>
+{ public static ExpiredSuccessProbe Create(Outcome outcome, TaskCompletionSource? gate) => new(outcome, gate); }
+public sealed class ExpiredSuccessProbeHandler(CallLog log) : BreakerProbeHandler<ExpiredSuccessProbe>(log);
+public sealed record RecoveredCountsProbe(Outcome Outcome, TaskCompletionSource? Gate) : BreakerProbe(Outcome, Gate), IBreakerProbe<RecoveredCountsProbe>
+{ public static RecoveredCountsProbe Create(Outcome outcome, TaskCompletionSource? gate) => new(outcome, gate); }
+public sealed class RecoveredCountsProbeHandler(CallLog log) : BreakerProbeHandler<RecoveredCountsProbe>(log);
+public sealed record ExpiredFailureProbe(Outcome Outcome, TaskCompletionSource? Gate) : BreakerProbe(Outcome, Gate), IBreakerProbe<ExpiredFailureProbe>
+{ public static ExpiredFailureProbe Create(Outcome outcome, TaskCompletionSource? gate) => new(outcome, gate); }
+public sealed class ExpiredFailureProbeHandler(CallLog log) : BreakerProbeHandler<ExpiredFailureProbe>(log);
 
 public sealed record TrialLimitProbe(Outcome Outcome, TaskCompletionSource? Gate) : BreakerProbe(Outcome, Gate), IBreakerProbe<TrialLimitProbe>
 { public static TrialLimitProbe Create(Outcome outcome, TaskCompletionSource? gate) => new(outcome, gate); }
@@ -184,6 +193,53 @@ public class CircuitBreakerTests
 
         Assert.Equal(1, await Send<SamplingProbe>(host, Outcome.Succeed)); // 1 failure of 2 within the window: trips at 50%
         await Assert.ThrowsAsync<CircuitBreakerOpenException>(() => Send<SamplingProbe>(host, Outcome.Succeed));
+    }
+
+    [Fact]
+    public async Task Successes_older_than_the_sampling_duration_no_longer_dilute_the_failure_rate()
+    {
+        var (host, _) = Build(o =>
+        {
+            o.SamplingDuration = TimeSpan.FromSeconds(10);
+            o.FailureThresholdPercentage = 60;
+        });
+
+        Assert.Equal(1, await Send<ExpiredSuccessProbe>(host, Outcome.Succeed));
+        Assert.Equal(1, await Send<ExpiredSuccessProbe>(host, Outcome.Succeed));
+        host.Time.Advance(TimeSpan.FromSeconds(11));
+        await Assert.ThrowsAsync<BreakerFailure>(() => Send<ExpiredSuccessProbe>(host, Outcome.Fail));
+        await Assert.ThrowsAsync<BreakerFailure>(() => Send<ExpiredSuccessProbe>(host, Outcome.Fail));
+
+        // 2 of 2 within the window failed (100% >= 60%); counting the expired successes would give 50% and stay closed.
+        await Assert.ThrowsAsync<CircuitBreakerOpenException>(() => Send<ExpiredSuccessProbe>(host, Outcome.Succeed));
+    }
+
+    [Fact]
+    public async Task Expired_failures_stop_counting_towards_the_failure_rate()
+    {
+        var (host, _) = Build(o => o.SamplingDuration = TimeSpan.FromSeconds(10));
+
+        await Assert.ThrowsAsync<BreakerFailure>(() => Send<ExpiredFailureProbe>(host, Outcome.Fail));
+        host.Time.Advance(TimeSpan.FromSeconds(11));
+        Assert.Equal(1, await Send<ExpiredFailureProbe>(host, Outcome.Succeed));
+        Assert.Equal(1, await Send<ExpiredFailureProbe>(host, Outcome.Succeed));
+
+        // 0 of 2 failed within the window; an expired failure still counted would read 50% and trip the circuit.
+        Assert.Equal(1, await Send<ExpiredFailureProbe>(host, Outcome.Succeed));
+    }
+
+    [Fact]
+    public async Task Recovery_resets_the_failure_count_with_the_history()
+    {
+        var (host, _) = Build(_ => { });
+        await Trip<RecoveredCountsProbe>(host);
+        host.Time.Advance(TimeSpan.FromSeconds(30));
+        Assert.Equal(1, await Send<RecoveredCountsProbe>(host, Outcome.Succeed)); // trial closes the circuit
+
+        // A failure count left over from before the recovery would make these successes look like a 100% failure rate.
+        Assert.Equal(1, await Send<RecoveredCountsProbe>(host, Outcome.Succeed));
+        Assert.Equal(1, await Send<RecoveredCountsProbe>(host, Outcome.Succeed));
+        Assert.Equal(1, await Send<RecoveredCountsProbe>(host, Outcome.Succeed));
     }
 
     [Fact]

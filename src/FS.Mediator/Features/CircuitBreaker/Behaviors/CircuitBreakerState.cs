@@ -13,7 +13,10 @@ public class CircuitBreakerState
 {
     private readonly CircuitBreakerOptions _options;
     private readonly Lock _stateLock = new();
-    private readonly ConcurrentQueue<RequestResult> _requestHistory = new();
+    // Outcomes inside the sampling window, oldest first, plus a running failure count: deciding whether to
+    // trip is O(1) instead of re-scanning the whole window on every request (guarded by _stateLock).
+    private readonly Queue<(bool Success, DateTime Timestamp)> _requestHistory = new();
+    private int _failureCount;
     
     private CircuitState _currentState = CircuitState.Closed;
     private readonly TimeProvider _timeProvider;
@@ -109,13 +112,8 @@ public class CircuitBreakerState
                 return;
             }
 
-            var result = new RequestResult
-            {
-                Success = success,
-                Timestamp = UtcNow
-            };
-            
-            _requestHistory.Enqueue(result);
+            _requestHistory.Enqueue((success, UtcNow));
+            if (!success) _failureCount++;
             CleanupOldRequests();
 
             switch (_currentState)
@@ -152,15 +150,13 @@ public class CircuitBreakerState
     /// </summary>
     private bool ShouldTripCircuit()
     {
-        var recentRequests = _requestHistory.ToArray();
-        
-        if (recentRequests.Length < _options.MinimumThroughput)
+        var total = _requestHistory.Count;
+        if (total < _options.MinimumThroughput)
         {
             return false; // Not enough data to make a decision
         }
 
-        var failureCount = recentRequests.Count(r => !r.Success);
-        var failurePercentage = (double)failureCount / recentRequests.Length * 100;
+        var failurePercentage = (double)_failureCount / total * 100;
 
         return failurePercentage >= _options.FailureThresholdPercentage;
     }
@@ -175,7 +171,8 @@ public class CircuitBreakerState
         
         while (_requestHistory.TryPeek(out var result) && result.Timestamp < cutoff)
         {
-            _requestHistory.TryDequeue(out _);
+            _requestHistory.Dequeue();
+            if (!result.Success) _failureCount--;
         }
     }
 
@@ -199,15 +196,8 @@ public class CircuitBreakerState
         _lastStateChangeTime = UtcNow;
         _halfOpenRequestCount = 0;
         // Clear history on successful recovery to start fresh
-        while (_requestHistory.TryDequeue(out _)) { }
+        _requestHistory.Clear();
+        _failureCount = 0;
     }
 
-    /// <summary>
-    /// Represents the result of a single request for statistical tracking.
-    /// </summary>
-    private class RequestResult
-    {
-        public bool Success { get; set; }
-        public DateTime Timestamp { get; set; }
-    }
 }

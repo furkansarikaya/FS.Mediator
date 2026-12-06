@@ -358,6 +358,70 @@ public class StreamingCircuitBreakerTests
     }
 
     [Fact]
+    public void Successes_outside_the_sampling_window_no_longer_dilute_the_failure_rate()
+    {
+        var time = new TestTimeProvider();
+        var state = new StreamingCircuitBreakerState(new StreamingCircuitBreakerOptions
+        {
+            MinimumThroughput = 2,
+            FailureThresholdPercentage = 60,
+            SamplingDuration = TimeSpan.FromMinutes(1)
+        }, time);
+
+        state.RecordStreamResult(true, Metrics());
+        state.RecordStreamResult(true, Metrics());
+        time.Advance(TimeSpan.FromMinutes(1) + TimeSpan.FromTicks(1));
+        state.RecordStreamResult(false, Metrics(), new InvalidOperationException());
+        state.RecordStreamResult(false, Metrics(), new InvalidOperationException());
+
+        Assert.Equal(CircuitState.Open, state.CurrentState); // 2 of 2 in the window; with the old successes it would be 50%
+    }
+
+    [Fact]
+    public void Expired_failures_stop_counting_towards_the_failure_rate()
+    {
+        var time = new TestTimeProvider();
+        var state = new StreamingCircuitBreakerState(new StreamingCircuitBreakerOptions
+        {
+            MinimumThroughput = 2,
+            FailureThresholdPercentage = 50,
+            SamplingDuration = TimeSpan.FromMinutes(1)
+        }, time);
+
+        state.RecordStreamResult(false, Metrics(), new InvalidOperationException());
+        time.Advance(TimeSpan.FromMinutes(1) + TimeSpan.FromTicks(1));
+        state.RecordStreamResult(true, Metrics());
+        state.RecordStreamResult(true, Metrics());
+
+        Assert.Equal(CircuitState.Closed, state.CurrentState); // a still-counted expired failure would read 50%
+    }
+
+    [Fact]
+    public void Recovery_resets_the_failure_count_with_the_history()
+    {
+        var time = new TestTimeProvider();
+        var state = new StreamingCircuitBreakerState(new StreamingCircuitBreakerOptions
+        {
+            MinimumThroughput = 2,
+            FailureThresholdPercentage = 50,
+            DurationOfBreak = TimeSpan.FromSeconds(10),
+            TrialRequestCount = 1
+        }, time);
+        state.RecordStreamResult(false, Metrics(), new InvalidOperationException());
+        state.RecordStreamResult(false, Metrics(), new InvalidOperationException());
+        Assert.Equal(CircuitState.Open, state.CurrentState);
+
+        time.Advance(TimeSpan.FromSeconds(10));
+        Assert.True(state.ShouldAllowStream());
+        state.RecordStreamResult(true, Metrics());
+        Assert.Equal(CircuitState.Closed, state.CurrentState);
+
+        state.RecordStreamResult(true, Metrics());
+        state.RecordStreamResult(true, Metrics());
+        Assert.Equal(CircuitState.Closed, state.CurrentState); // a stale failure count would read 2 of 2 failed
+    }
+
+    [Fact]
     public void State_defaults_to_the_system_clock_and_starts_closed()
     {
         var state = new StreamingCircuitBreakerState(new StreamingCircuitBreakerOptions());
