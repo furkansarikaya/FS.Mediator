@@ -93,13 +93,38 @@ public class SelectParallelTests
         var pendingRead = new TaskCompletionSource<bool>().Task;
         var waitSet = new List<Task> { Task.CompletedTask }; // stale content is replaced
 
-        StreamParallelExtensions.FillPendingWaitSet(waitSet, [head.Task, finishedBehindHead, running], pendingRead);
+        Assert.True(StreamParallelExtensions.FillPendingWaitSet(waitSet, [head.Task, finishedBehindHead, running], pendingRead, preserveOrder: true));
 
         Assert.Equal<Task>([head.Task, running, pendingRead], waitSet);
         Assert.False(Task.WhenAny(waitSet).IsCompleted); // the loop really waits
 
-        StreamParallelExtensions.FillPendingWaitSet(waitSet, [head.Task], pendingMove: null);
+        Assert.True(StreamParallelExtensions.FillPendingWaitSet(waitSet, [head.Task], pendingMove: null, preserveOrder: true));
         Assert.Equal<Task>([head.Task], waitSet);
+    }
+
+    [Theory]
+    [InlineData(true, "head")]
+    [InlineData(false, "behind head")]
+    [InlineData(true, "failed behind head")]
+    [InlineData(true, "source read")]
+    public void Nothing_is_waited_for_when_a_call_finished_after_the_loop_looked(bool preserveOrder, string finished)
+    {
+        // Regression: the loop looked for a ready call, then built the wait set from the calls still running. A call that
+        // finished in between was in neither: with nothing else running the set was empty and Task.WhenAny threw
+        // ("The tasks argument contains no tasks"), otherwise the ready result was held back until another task finished.
+        var running = new TaskCompletionSource<int>().Task;
+        var done = Task.FromResult(1);
+        var pendingRead = new TaskCompletionSource<bool>().Task;
+        var (window, read) = finished switch
+        {
+            "head" => (new List<Task<int>> { done }, pendingRead),
+            "behind head" => ([running, done], pendingRead),
+            "failed behind head" => ([running, Task.FromException<int>(new StreamProcessingTestException())], pendingRead),
+            _ => ([running], Task.FromResult(true))
+        };
+        var waitSet = new List<Task>();
+
+        Assert.False(StreamParallelExtensions.FillPendingWaitSet(waitSet, window, read, preserveOrder));
     }
 
     [ThreadStatic] private static bool _insideMoveNext;

@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
-using System.Threading.Channels;
 using FS.Mediator.Features.CircuitBreaker.Models.Enums;
 using FS.Mediator.Features.CircuitBreaker.Models.Options;
 using FS.Mediator.Features.CircuitBreaker.Models.Streaming;
@@ -20,6 +19,8 @@ namespace FS.Mediator.Features.CircuitBreaker.Behaviors.Streaming;
 /// Circuit breaker for streams protects against cascade failures by monitoring stream-level
 /// failures rather than individual item failures. This implementation uses the channel pattern
 /// to ensure circuit breaker logic (with try-catch) is completely separated from yielding.
+/// The channel holds a single item, so the upstream is read at the consumer's pace; a stream's result is recorded
+/// when its upstream completes or fails, and a stream the consumer abandons records nothing.
 /// </summary>
 /// <typeparam name="TRequest">The type of streaming request</typeparam>
 /// <typeparam name="TResponse">The type of each item in the stream</typeparam>
@@ -85,7 +86,7 @@ public class StreamingCircuitBreakerBehavior<TRequest, TResponse> : IStreamPipel
             _logger.LogInformation("Circuit breaker for {RequestName} is half-open. Testing service recovery with trial stream", requestName);
         }
 
-        var channel = Channel.CreateUnbounded<TResponse>();
+        var channel = HandoffChannel.Create<TResponse>();
         var reader = channel.Reader;
         var writer = channel.Writer;
         var streamMetrics = new StreamingOperationMetrics { StartTime = _timeProvider.GetUtcNow().UtcDateTime };

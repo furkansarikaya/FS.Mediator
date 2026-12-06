@@ -1,5 +1,4 @@
 using System.Runtime.CompilerServices;
-using System.Threading.Channels;
 using FS.Mediator.Features.Performance.Models.Options;
 using FS.Mediator.Features.StreamHandling.Core;
 using Microsoft.Extensions.Logging;
@@ -13,6 +12,11 @@ namespace FS.Mediator.Features.Performance.Behaviors.Streaming;
 /// Performance monitoring for streams focuses on throughput (items/second), time to first item,
 /// and total duration. This implementation uses the channel pattern to separate performance
 /// monitoring logic from the yielding operations.
+///
+/// The measurements describe the upstream stream. The channel holds a single item, so the producer waits whenever
+/// the consumer has not taken the previous item yet; that wait is the consumer's time and is left out of the
+/// throughput and the total duration (time to first item is measured before any wait). A slow consumer therefore does
+/// not make a fast stream look slow, and the warnings point at the stream, not at its caller.
 /// </summary>
 /// <typeparam name="TRequest">The type of streaming request</typeparam>
 /// <typeparam name="TResponse">The type of each item in the stream</typeparam>
@@ -47,7 +51,7 @@ public class StreamingPerformanceBehavior<TRequest, TResponse> : IStreamPipeline
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         var requestName = typeof(TRequest).Name;
-        var channel = Channel.CreateUnbounded<TResponse>();
+        var channel = HandoffChannel.Create<TResponse>();
         var reader = channel.Reader;
         var writer = channel.Writer;
 
@@ -62,6 +66,8 @@ public class StreamingPerformanceBehavior<TRequest, TResponse> : IStreamPipeline
             long itemCount = 0;
             var firstItemSeen = false;
             var lastPerformanceCheck = _timeProvider.GetUtcNow();
+            var consumerWait = TimeSpan.Zero; // time blocked handing items to the consumer, excluded below
+            TimeSpan UpstreamTime() => _timeProvider.GetElapsedTime(startTimestamp) - consumerWait;
 
             try
             {
@@ -86,7 +92,7 @@ public class StreamingPerformanceBehavior<TRequest, TResponse> : IStreamPipeline
                     var now = _timeProvider.GetUtcNow();
                     if ((now - lastPerformanceCheck).TotalSeconds >= _options.ThroughputCheckIntervalSeconds)
                     {
-                        var itemsPerSecond = itemCount / _timeProvider.GetElapsedTime(startTimestamp).TotalSeconds;
+                        var itemsPerSecond = itemCount / UpstreamTime().TotalSeconds;
                         
                         if (itemsPerSecond < _options.MinimumThroughputItemsPerSecond)
                         {
@@ -98,11 +104,11 @@ public class StreamingPerformanceBehavior<TRequest, TResponse> : IStreamPipeline
                     }
 
                     // Write to channel
-                    await writer.WriteAsync(item, producerToken).ConfigureAwait(false);
+                    consumerWait += await HandoffChannel.WriteAsync(writer, item, _timeProvider, producerToken).ConfigureAwait(false);
                 }
 
                 // Final performance summary
-                var totalDuration = _timeProvider.GetElapsedTime(startTimestamp);
+                var totalDuration = UpstreamTime();
                 var averageThroughput = itemCount > 0 ? itemCount / totalDuration.TotalSeconds : 0;
 
                 if (totalDuration.TotalMilliseconds > _options.TotalDurationWarningMs)

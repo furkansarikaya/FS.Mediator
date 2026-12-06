@@ -1,5 +1,4 @@
 using System.Runtime.CompilerServices;
-using System.Threading.Channels;
 using FS.Mediator.Features.Retry.Models.Enums;
 using FS.Mediator.Features.Retry.Models.Options;
 using FS.Mediator.Features.StreamHandling.Core;
@@ -23,7 +22,10 @@ namespace FS.Mediator.Features.Retry.Behaviors.Streaming;
 /// for streams that produce the same items in the same order on every run.</item>
 /// </list>
 /// The channel-based pattern allows us to handle retry logic with full try-catch capability
-/// while keeping yield statements completely separate.
+/// while keeping yield statements completely separate. The channel holds a single item, so the upstream is read at the
+/// consumer's pace; time the producer spends waiting for the consumer to take an item does not count towards
+/// <see cref="StreamingRetryOptions.MaxTotalRetryTime"/>, which limits the time spent on the upstream and on retry
+/// delays.
 /// </summary>
 /// <typeparam name="TRequest">The type of streaming request</typeparam>
 /// <typeparam name="TResponse">The type of each item in the stream</typeparam>
@@ -59,7 +61,7 @@ public class StreamingRetryBehavior<TRequest, TResponse> : IStreamPipelineBehavi
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         var requestName = typeof(TRequest).Name;
-        var channel = Channel.CreateUnbounded<TResponse>();
+        var channel = HandoffChannel.Create<TResponse>();
         var reader = channel.Reader;
         var writer = channel.Writer;
 
@@ -74,7 +76,12 @@ public class StreamingRetryBehavior<TRequest, TResponse> : IStreamPipelineBehavi
             {
                 var startTimestamp = _timeProvider.GetTimestamp();
                 var totalItemsProcessed = 0L;
-                var deliveredItems = 0L; // items handed to the consumer (written to the channel) over all attempts
+                // Items handed to the consumer (written to the channel) over all attempts. An item still in the channel
+                // when the upstream fails is delivered all the same: the consumer drains the channel before it sees
+                // the outcome.
+                var deliveredItems = 0L;
+                // Time spent waiting for the consumer to take items: not part of the retry time budget
+                var consumerWait = TimeSpan.Zero;
                 var resumeFromLastPosition = _options.ResumeStrategy == StreamingRetryStrategy.ResumeFromLastPosition;
                 var attemptNumber = 0;
                 Exception? lastException = null;
@@ -93,7 +100,7 @@ public class StreamingRetryBehavior<TRequest, TResponse> : IStreamPipelineBehavi
                         await Task.Delay(delay, _timeProvider, producerToken);
 
                         // Check total timeout
-                        if (_timeProvider.GetElapsedTime(startTimestamp) >= _options.MaxTotalRetryTime)
+                        if (_timeProvider.GetElapsedTime(startTimestamp) - consumerWait >= _options.MaxTotalRetryTime)
                         {
                             _logger.LogWarning("Stream {RequestName} exceeded maximum retry time ({MaxTime}ms)",
                                 requestName, _options.MaxTotalRetryTime.TotalMilliseconds);
@@ -131,7 +138,7 @@ public class StreamingRetryBehavior<TRequest, TResponse> : IStreamPipelineBehavi
 
                             totalItemsProcessed = itemsInThisAttempt; // For successful completion, this is the final count
 
-                            await writer.WriteAsync(item, producerToken).ConfigureAwait(false);
+                            consumerWait += await HandoffChannel.WriteAsync(writer, item, _timeProvider, producerToken).ConfigureAwait(false);
                             deliveredItems++;
                         }
 

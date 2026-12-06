@@ -1,7 +1,6 @@
 using FS.Mediator.Internal;
 using System.Runtime;
 using System.Runtime.CompilerServices;
-using System.Threading.Channels;
 using FS.Mediator.Features.ResourceManagement.Core;
 using FS.Mediator.Features.ResourceManagement.Models;
 using FS.Mediator.Features.ResourceManagement.Models.Enums;
@@ -32,6 +31,8 @@ namespace FS.Mediator.Features.ResourceManagement.Behaviors.Streaming;
 /// 
 /// The behavior uses the channel pattern to ensure resource management logic
 /// is completely separated from the yielding operations, maintaining stream performance.
+/// The channel holds a single item, so the upstream is read at the consumer's pace and this behavior never buffers
+/// the stream itself; the item rate in its periodic checks is therefore end-to-end.
 /// </summary>
 /// <typeparam name="TRequest">The type of streaming request</typeparam>
 /// <typeparam name="TResponse">The type of each item in the stream</typeparam>
@@ -74,12 +75,12 @@ public class StreamingResourceManagementBehavior<TRequest, TResponse>(
             requestName, sessionId, session.StartMemoryUsage / 1_000_000);
         
         // Create channel for separating resource management from yielding
-        var channel = Channel.CreateUnbounded<TResponse>();
+        var channel = HandoffChannel.Create<TResponse>();
         var reader = channel.Reader;
         var writer = channel.Writer;
 
         // Stops the producer when the consumer stops enumerating early (break / dispose); otherwise the
-        // background task would keep draining the upstream stream into the unbounded channel forever.
+        // background task would stay blocked on the full channel, holding the upstream stream open.
         using var producerCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var producerToken = producerCts.Token;
 

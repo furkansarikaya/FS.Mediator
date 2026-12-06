@@ -111,7 +111,8 @@ public static class StreamParallelExtensions
 
                 if (sourceDone && window.Count == 0) yield break;
 
-                FillPendingWaitSet(waitSet, window, pendingMove);
+                // A call can finish between the checks above and here: then there is nothing to wait for
+                if (!FillPendingWaitSet(waitSet, window, pendingMove, preserveOrder)) continue;
                 await Task.WhenAny(waitSet).ConfigureAwait(false);
             }
         }
@@ -141,20 +142,39 @@ public static class StreamParallelExtensions
     }
 
     /// <summary>
-    /// Collects the tasks worth waiting for: calls still running and the pending source read. Completed calls are left
-    /// out: in source order a finished call behind a slow head cannot be emitted yet, and waiting on it would return
-    /// immediately and spin the loop (100% of a core) until the head finishes. Here the head is always still running
-    /// (otherwise it would have been emitted), so the set is never empty.
+    /// Collects the tasks worth waiting for: calls still running and the pending source read. A finished call that
+    /// cannot be emitted yet (in source order, a successful call behind a running head) is left out: waiting on it would
+    /// return immediately and spin the loop (100% of a core) until the head finishes.
+    /// <para>
+    /// Returns <see langword="false"/> when there is nothing to wait for because something the loop can act on has
+    /// finished since it last looked (the calls run concurrently): a call that can be emitted, a failed call, or the
+    /// source read. The loop then goes round again instead of waiting (an empty set would make Task.WhenAny throw, and
+    /// waiting on the rest would hold back a ready result).
+    /// </para>
     /// </summary>
-    internal static void FillPendingWaitSet<TResult>(List<Task> waitSet, List<Task<TResult>> window, Task<bool>? pendingMove)
+    internal static bool FillPendingWaitSet<TResult>(List<Task> waitSet, List<Task<TResult>> window, Task<bool>? pendingMove,
+        bool preserveOrder)
     {
         waitSet.Clear();
-        foreach (var call in window)
+        for (var i = 0; i < window.Count; i++)
         {
-            if (!call.IsCompleted) waitSet.Add(call);
+            var call = window[i];
+            if (!call.IsCompleted)
+            {
+                waitSet.Add(call);
+                continue;
+            }
+
+            if (i == 0 || !preserveOrder || !call.IsCompletedSuccessfully) return false;
         }
 
-        if (pendingMove != null) waitSet.Add(pendingMove);
+        if (pendingMove != null)
+        {
+            if (pendingMove.IsCompleted) return false;
+            waitSet.Add(pendingMove);
+        }
+
+        return waitSet.Count > 0;
     }
 
     /// <summary>Index of the next result to emit, or -1 if none is ready.</summary>

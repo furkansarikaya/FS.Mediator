@@ -1,5 +1,4 @@
 using System.Runtime.CompilerServices;
-using System.Threading.Channels;
 using FS.Mediator.Features.ExceptionHandling.Core;
 using FS.Mediator.Features.ExceptionHandling.Models;
 using FS.Mediator.Features.ExceptionHandling.Models.Options;
@@ -30,6 +29,7 @@ namespace FS.Mediator.Features.ExceptionHandling.Behaviors.Streaming;
 ///   partially completed), so handlers are invoked primarily for side effects (logging, alerting)
 /// - The exception is evaluated after the channel has been fully drained
 /// - Items yielded before the exception are not rolled back
+/// - The channel holds a single item, so the upstream is read at the consumer's pace rather than buffered ahead
 ///
 /// This behavior is essential for:
 /// - Logging and monitoring streaming failures with full context
@@ -56,7 +56,7 @@ public class StreamingExceptionHandlingBehavior<TRequest, TResponse>(
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         var requestName = typeof(TRequest).Name;
-        var channel = Channel.CreateUnbounded<TResponse>();
+        var channel = HandoffChannel.Create<TResponse>();
         var reader = channel.Reader;
         var writer = channel.Writer;
         Exception? caughtException = null;

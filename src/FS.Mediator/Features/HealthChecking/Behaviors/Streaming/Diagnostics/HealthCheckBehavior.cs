@@ -1,7 +1,6 @@
 using FS.Mediator.Internal;
 using System.Globalization;
 using System.Runtime.CompilerServices;
-using System.Threading.Channels;
 using FS.Mediator.Features.HealthChecking.Models;
 using FS.Mediator.Features.HealthChecking.Models.Enums;
 using FS.Mediator.Features.HealthChecking.Models.Options;
@@ -30,6 +29,13 @@ namespace FS.Mediator.Features.HealthChecking.Behaviors.Streaming.Diagnostics;
 /// The behavior uses the channel-based pattern to ensure all health checking
 /// logic is separated from the yielding operations, preventing any interference
 /// with the stream's performance.
+///
+/// The channel holds a single item, so the upstream is read at the consumer's pace and the producer regularly waits
+/// for the consumer to take an item. Stall detection is about the upstream only: while the producer waits for the
+/// consumer the stream is not considered idle, and the idle time of the next item is counted from the moment the
+/// consumer took the previous one (<see cref="StreamHealthMetrics.LastItemTime"/> is moved to that moment). A slow
+/// consumer is therefore never reported as a stalled stream. Throughput (<see cref="StreamHealthMetrics.CurrentThroughput"/>)
+/// is end-to-end: it is the rate at which items flow through the stream, which a slow consumer does lower.
 /// </summary>
 /// <typeparam name="TRequest">The type of streaming request</typeparam>
 /// <typeparam name="TResponse">The type of each item in the stream</typeparam>
@@ -64,12 +70,12 @@ public class HealthCheckBehavior<TRequest, TResponse>(
             healthMetrics.RequestTypeName, healthMetrics.CorrelationId);
 
         // Create channel for separating health monitoring from yielding
-        var channel = Channel.CreateUnbounded<TResponse>();
+        var channel = HandoffChannel.Create<TResponse>();
         var reader = channel.Reader;
         var writer = channel.Writer;
 
         // Stops the producer when the consumer stops enumerating early (break / dispose); otherwise the
-        // background task would keep draining the upstream stream into the unbounded channel forever.
+        // background task would stay blocked on the full channel, holding the upstream stream open.
         using var producerCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var producerToken = producerCts.Token;
 
@@ -109,8 +115,25 @@ public class HealthCheckBehavior<TRequest, TResponse>(
                         await HandleMemoryPressureAsync(healthMetrics);
                     }
                     
-                    // Write item to channel for consumption
-                    await writer.WriteAsync(item, producerToken).ConfigureAwait(false);
+                    // Write item to channel for consumption. Waiting for the consumer is not an upstream stall: the
+                    // stall check skips the wait, and the idle time of the next item starts once the consumer took this one.
+                    producerToken.ThrowIfCancellationRequested();
+                    if (!writer.TryWrite(item))
+                    {
+                        lock (stallState.Gate) stallState.WaitingOnConsumer = true;
+                        try
+                        {
+                            await writer.WriteAsync(item, producerToken).ConfigureAwait(false);
+                        }
+                        finally
+                        {
+                            lock (stallState.Gate)
+                            {
+                                stallState.WaitingOnConsumer = false;
+                                healthMetrics.LastItemTime = UtcNow;
+                            }
+                        }
+                    }
                 }
                 
                 // Stream completed successfully - perform final health assessment
@@ -213,7 +236,8 @@ public class HealthCheckBehavior<TRequest, TResponse>(
     /// <summary>
     /// Timer callback: reports a stall once per stall, i.e. once for each last-item time that is older than
     /// <see cref="HealthCheckBehaviorOptions.StallDetectionThresholdSeconds"/>. A stream that has not produced its
-    /// first item yet is not considered stalled (that is startup latency).
+    /// first item yet is not considered stalled (that is startup latency), and neither is one whose producer is
+    /// waiting for the consumer to take an item (the upstream is not being asked for anything).
     /// </summary>
     private void CheckForStall(StreamHealthMetrics metrics, StallState state, CancellationToken cancellationToken)
     {
@@ -223,6 +247,7 @@ public class HealthCheckBehavior<TRequest, TResponse>(
             var lastItemTime = metrics.LastItemTime;
             var idle = UtcNow - lastItemTime;
             if (metrics.TotalItems == 0
+                || state.WaitingOnConsumer
                 || idle < TimeSpan.FromSeconds(_options.StallDetectionThresholdSeconds)
                 || state.ReportedFor == lastItemTime)
             {
@@ -269,6 +294,9 @@ public class HealthCheckBehavior<TRequest, TResponse>(
 
         /// <summary>Last-item time of the stall that was already reported.</summary>
         public DateTime? ReportedFor { get; set; }
+
+        /// <summary>True while the producer waits for the consumer to take an item (guarded by <see cref="Gate"/>).</summary>
+        public bool WaitingOnConsumer { get; set; }
     }
 
     /// <summary>
