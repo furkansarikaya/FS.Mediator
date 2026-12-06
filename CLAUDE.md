@@ -29,14 +29,16 @@ dotnet test --project tests/FS.Mediator.Tests -- --filter-method "*Retry_recover
 rm -rf TestResults && dotnet test -c Release -- --coverage --coverage-output-format cobertura \
   --coverage-output coverage.cobertura.xml --coverage-settings $PWD/tests/coverage.runsettings
 python3 tests/coverage_report.py TestResults/coverage.cobertura.xml --files            # per file, worst first
-python3 tests/coverage_report.py TestResults/coverage.cobertura.xml --min-line 90 --min-branch 90
+python3 tests/coverage_report.py TestResults/coverage.cobertura.xml --min-line 90 --min-branch 85 \
+  --diff-base main --min-diff-line 90                                                     # CI gates locally
 
 # packaging: GeneratePackageOnBuild is on, so a cold `dotnet pack` fails with NU5026 — build first
 dotnet build src/FS.Mediator -c Release && dotnet pack src/FS.Mediator -c Release --no-build -o artifacts
 ```
 
-CI (`.github/workflows/build.yml`) runs restore → build → test with coverage → coverage gate (line and branch
-≥ 90%, via `coverage_report.py`) → vulnerable-package check → pack.
+CI (`.github/workflows/build.yml`) runs restore → build → test with coverage → coverage gates → vulnerable-package
+check → pack. Gates: project line ≥ 90%, branch ≥ 85% (async state machines add unreachable compiler branches), and on
+PRs ≥ 90% of changed coverable lines covered (patch coverage, which lists uncovered changed lines).
 
 ## Architecture
 
@@ -80,7 +82,7 @@ Rules from the maintainer:
 - Tests must be fast and their duration must not vary between runs. **No real waiting**: no real `Task.Delay`,
   `Thread.Sleep`, or real-time CTS timeouts. Drive time with the fake provider.
 - A flaky test is a bug: stop and fix the root cause; never re-run CI hoping it passes.
-- Keep line and branch coverage at ~90%.
+- Keep coverage above the CI gates; new or changed code should be fully covered (patch gate ≥ 90%).
 
 Infrastructure (`Infrastructure/`):
 - `TestHost.Build(s => s.AddXxxBehavior(...))` returns a `TestHarness` (`Mediator`, `Log`, `Time`, `Gc`,
