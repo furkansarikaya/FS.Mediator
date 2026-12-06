@@ -25,7 +25,6 @@
         <PackageIcon>icon.png</PackageIcon>
 
         <!-- Package Documentation -->
-        <DocumentationFile>bin\$(Configuration)\$(TargetFramework)\$(AssemblyName).xml</DocumentationFile>
         <GenerateDocumentationFile>true</GenerateDocumentationFile>
 
         <!-- Package Release Notes -->
@@ -92,8 +91,8 @@
             • Multiple configuration presets for common scenarios
         </PackageReleaseNotes>
 
-        <!-- Build Configuration -->
-        <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
+        <!-- Symbols: portable PDBs in a .snupkg; Source Link is built into the SDK (no package needed) -->
+        <DebugType>portable</DebugType>
         <IncludeSymbols>true</IncludeSymbols>
         <SymbolPackageFormat>snupkg</SymbolPackageFormat>
 
@@ -102,9 +101,14 @@
         <AssemblyDescription>Advanced mediator library with streaming and resilience patterns</AssemblyDescription>
         <Copyright>Copyright © 2026 Furkan Sarıkaya</Copyright>
 
-        <!-- Optional: Strong naming for enterprise scenarios -->
-        <!-- <SignAssembly>true</SignAssembly> -->
-        <!-- <AssemblyOriginatorKeyFile>key.snk</AssemblyOriginatorKeyFile> -->
+        <!-- Package validation; once 11.0.0 is on nuget.org, add <PackageValidationBaselineVersion>11.0.0</PackageValidationBaselineVersion>
+             so later 11.x builds fail on breaking public API changes -->
+        <EnablePackageValidation>true</EnablePackageValidation>
+    </PropertyGroup>
+
+    <!-- Deterministic paths and Source Link metadata for packages built in CI -->
+    <PropertyGroup Condition="'$(GITHUB_ACTIONS)' == 'true'">
+        <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
     </PropertyGroup>
 
     <!-- Package Dependencies:
@@ -120,23 +124,5 @@
     <ItemGroup>
         <None Include="icon.png" Pack="true" PackagePath="" />
     </ItemGroup>
-
-    <!-- Analyzer and Code Quality -->
-    <ItemGroup>
-        <PackageReference Include="Microsoft.CodeAnalysis.Analyzers" Version="5.12.0" PrivateAssets="all" />
-        <PackageReference Include="Microsoft.CodeAnalysis.NetAnalyzers" Version="11.0.100" PrivateAssets="all" />
-    </ItemGroup>
-
-    <!-- Development Dependencies (not included in package) -->
-    <ItemGroup>
-        <PackageReference Include="Microsoft.SourceLink.GitHub" Version="11.0.100" PrivateAssets="All" />
-    </ItemGroup>
-
-    <!-- Compiler Configuration for Performance -->
-    <PropertyGroup Condition="'$(Configuration)' == 'Release'">
-        <Optimize>true</Optimize>
-        <DebugType>pdbonly</DebugType>
-        <DebugSymbols>true</DebugSymbols>
-    </PropertyGroup>
 
 </Project>

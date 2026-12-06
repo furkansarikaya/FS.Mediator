@@ -32,8 +32,8 @@ python3 tests/coverage_report.py TestResults/coverage.cobertura.xml --files     
 python3 tests/coverage_report.py TestResults/coverage.cobertura.xml --min-line 90 --min-branch 85 \
   --diff-base main --min-diff-line 90                                                     # CI gates locally
 
-# packaging: GeneratePackageOnBuild is on, so a cold `dotnet pack` fails with NU5026 — build first
-dotnet build src/FS.Mediator -c Release && dotnet pack src/FS.Mediator -c Release --no-build -o artifacts
+# packaging
+dotnet pack src/FS.Mediator -c Release -o artifacts
 ```
 
 CI (`.github/workflows/build.yml`) runs restore → build → test with coverage → coverage gates → vulnerable-package
