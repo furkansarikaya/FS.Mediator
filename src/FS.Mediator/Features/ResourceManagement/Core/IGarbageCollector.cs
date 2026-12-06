@@ -26,6 +26,12 @@ public interface IGarbageCollector
 
     /// <summary>Suspends the current thread until finalizers have run. See <see cref="GC.WaitForPendingFinalizers"/>.</summary>
     void WaitForPendingFinalizers();
+
+    /// <summary>
+    /// Asks the runtime to compact the large object heap during the next blocking full collection.
+    /// See <see cref="System.Runtime.GCSettings.LargeObjectHeapCompactionMode"/>.
+    /// </summary>
+    void RequestLargeObjectHeapCompaction();
 }
 
 /// <summary>Default <see cref="IGarbageCollector"/> that delegates to <see cref="GC"/>.</summary>
@@ -57,4 +63,9 @@ public sealed class SystemGarbageCollector : IGarbageCollector
     /// <inheritdoc />
     [ExcludeFromCodeCoverage(Justification = "Thin passthrough to GC; calling it in tests would make durations nondeterministic")]
     public void WaitForPendingFinalizers() => GC.WaitForPendingFinalizers();
+
+    /// <inheritdoc />
+    [ExcludeFromCodeCoverage(Justification = "Thin passthrough to GCSettings; changing process-wide GC settings in tests would affect other tests")]
+    public void RequestLargeObjectHeapCompaction()
+        => System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
 }

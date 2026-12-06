@@ -54,4 +54,8 @@ public sealed class FakeGarbageCollector : IGarbageCollector
     }
 
     public void WaitForPendingFinalizers() => WaitForPendingFinalizersCalls++;
+
+    public int LohCompactionRequests { get; private set; }
+
+    public void RequestLargeObjectHeapCompaction() => LohCompactionRequests++;
 }

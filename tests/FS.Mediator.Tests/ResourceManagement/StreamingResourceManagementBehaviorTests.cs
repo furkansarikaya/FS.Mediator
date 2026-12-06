@@ -238,6 +238,7 @@ public class StreamingResourceManagementBehaviorTests
         Assert.Equal([(0, GCCollectionMode.Optimized, true), (1, GCCollectionMode.Optimized, true)], f.Gc.GenerationCollects);
         Assert.True(f.Log.Contains(LogLevel.Debug, "Balanced streaming cleanup applied"));
         Assert.True(f.Log.Contains(LogLevel.Information, "Memory reclaimed: 150MB"));
+        Assert.Equal(0, f.Gc.LohCompactionRequests); // the stream has not been running for 10 minutes yet
     }
 
     [Fact]
@@ -257,6 +258,7 @@ public class StreamingResourceManagementBehaviorTests
 
         Assert.Equal([0, 1], f.Gc.GenerationCollects.Select(c => c.Generation));
         Assert.Equal(TimeSpan.FromMinutes(11), Assert.Single(f.Contexts).Properties["StreamDuration"]);
+        Assert.Equal(1, f.Gc.LohCompactionRequests);
     }
 
     [Fact]

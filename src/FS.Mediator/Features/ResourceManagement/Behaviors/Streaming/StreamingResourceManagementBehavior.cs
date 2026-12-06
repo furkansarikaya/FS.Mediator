@@ -1,5 +1,4 @@
 using FS.Mediator.Internal;
-using System.Runtime;
 using System.Runtime.CompilerServices;
 using FS.Mediator.Features.ResourceManagement.Core;
 using FS.Mediator.Features.ResourceManagement.Models;
@@ -409,7 +408,7 @@ public class StreamingResourceManagementBehavior<TRequest, TResponse>(
             var streamDuration = UtcNow - session.StartTime;
             if (_options.ForceFullGarbageCollection && streamDuration.TotalMinutes > 10)
             {
-                GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+                _gc.RequestLargeObjectHeapCompaction();
             }
         }
         

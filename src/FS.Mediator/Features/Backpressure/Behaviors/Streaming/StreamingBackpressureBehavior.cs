@@ -149,12 +149,7 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
                     else
                     {
                         // Normal operation - send item through the channel
-                        var wrapper = new BackpressureWrapper<TResponse>
-                        {
-                            Item = item,
-                            ProducedAt = UtcNow,
-                            SequenceNumber = session.ItemsProduced
-                        };
+                        var wrapper = new BackpressureWrapper<TResponse>(item, UtcNow);
                         
                         await writer.WriteAsync(wrapper, producerToken).ConfigureAwait(false);
                         session.ItemsWritten++;
@@ -333,13 +328,7 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
     {
         try
         {
-            var wrapper = new BackpressureWrapper<TResponse>
-            {
-                Item = item,
-                ProducedAt = UtcNow,
-                SequenceNumber = session.ItemsProduced,
-                BackpressureApplied = true
-            };
+            var wrapper = new BackpressureWrapper<TResponse>(item, UtcNow);
             
             // Fast path: there is room in the buffer
             if (writer.TryWrite(wrapper))
@@ -404,13 +393,7 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
             }
         }
         
-        var wrapper = new BackpressureWrapper<TResponse>
-        {
-            Item = item,
-            ProducedAt = UtcNow,
-            SequenceNumber = session.ItemsProduced,
-            BackpressureApplied = true
-        };
+        var wrapper = new BackpressureWrapper<TResponse>(item, UtcNow);
         
         await channel.Writer.WriteAsync(wrapper, cancellationToken).ConfigureAwait(false);
         return true;
@@ -444,14 +427,7 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
         }
         
         // After delay, send the item through
-        var wrapper = new BackpressureWrapper<TResponse>
-        {
-            Item = item,
-            ProducedAt = UtcNow,
-            SequenceNumber = session.ItemsProduced,
-            BackpressureApplied = true,
-            ThrottleDelayApplied = TimeSpan.FromMilliseconds(delayMs)
-        };
+        var wrapper = new BackpressureWrapper<TResponse>(item, UtcNow);
         
         await writer.WriteAsync(wrapper, cancellationToken).ConfigureAwait(false);
         return true;
@@ -480,14 +456,7 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
         }
         
         // This item is part of the sample - process it
-        var wrapper = new BackpressureWrapper<TResponse>
-        {
-            Item = item,
-            ProducedAt = UtcNow,
-            SequenceNumber = session.ItemsProduced,
-            BackpressureApplied = true,
-            WasSampled = true
-        };
+        var wrapper = new BackpressureWrapper<TResponse>(item, UtcNow);
         
         await writer.WriteAsync(wrapper, cancellationToken).ConfigureAwait(false);
         session.ItemsSampled++;
@@ -527,14 +496,7 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
         session.TotalBlockTime += blockDuration;
         
         // After blocking period, send the item through
-        var wrapper = new BackpressureWrapper<TResponse>
-        {
-            Item = item,
-            ProducedAt = UtcNow,
-            SequenceNumber = session.ItemsProduced,
-            BackpressureApplied = true,
-            BlockDelayApplied = blockDuration
-        };
+        var wrapper = new BackpressureWrapper<TResponse>(item, UtcNow);
         
         await writer.WriteAsync(wrapper, cancellationToken).ConfigureAwait(false);
         return true;
@@ -779,21 +741,8 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
     }
 }
 
-/// <summary>
-/// Wrapper class that carries additional metadata about items flowing through the backpressure system.
-/// This is like attaching a "receipt" to each order in our restaurant that tracks when it was created
-/// and what processing it has undergone.
-/// </summary>
-internal class BackpressureWrapper<T>
-{
-    public T Item { get; set; } = default!;
-    public DateTime ProducedAt { get; set; }
-    public long SequenceNumber { get; set; }
-    public bool BackpressureApplied { get; set; }
-    public bool WasSampled { get; set; }
-    public TimeSpan? ThrottleDelayApplied { get; set; }
-    public TimeSpan? BlockDelayApplied { get; set; }
-}
+/// <summary>An item in the backpressure buffer and when it was produced (for latency metrics).</summary>
+internal readonly record struct BackpressureWrapper<T>(T Item, DateTime ProducedAt);
 
 /// <summary>
 /// Tracks the state and metrics for a single backpressure management session.

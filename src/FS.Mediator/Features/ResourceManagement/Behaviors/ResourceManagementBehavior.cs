@@ -1,6 +1,5 @@
 using FS.Mediator.Internal;
 using System.Collections.Concurrent;
-using System.Runtime;
 using FS.Mediator.Features.RequestHandling.Core;
 using FS.Mediator.Features.ResourceManagement.Core;
 using FS.Mediator.Features.ResourceManagement.Models;
@@ -239,7 +238,7 @@ public class ResourceManagementBehavior<TRequest, TResponse>(
             // Try to compact the large object heap if possible
             if (_options.ForceFullGarbageCollection)
             {
-                GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+                _gc.RequestLargeObjectHeapCompaction();
             }
         }
         

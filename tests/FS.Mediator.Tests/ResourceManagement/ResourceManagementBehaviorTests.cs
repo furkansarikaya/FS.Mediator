@@ -137,6 +137,7 @@ public class ResourceManagementBehaviorTests
         // The pre-execution cleanup brings memory under the threshold, so the post-execution check is clean
         Assert.Equal([0, 1], f.Gc.GenerationCollects.Select(c => c.Generation));
         Assert.Equal(1, f.Log.Count(LogLevel.Debug, "Balanced cleanup applied"));
+        Assert.Equal(1, f.Gc.LohCompactionRequests);
         Assert.True(f.Log.Contains(LogLevel.Information, "Memory reclaimed: 300MB"));
         Assert.Equal("Pre-execution", Assert.Single(f.Contexts).Properties["Checkpoint"]);
     }
@@ -155,6 +156,7 @@ public class ResourceManagementBehaviorTests
 
         Assert.Equal(0, f.Gc.CollectCalls);
         Assert.Equal(2, f.Log.Count(LogLevel.Debug, "Balanced cleanup applied"));
+        Assert.Equal(0, f.Gc.LohCompactionRequests);
     }
 
     [Fact]

@@ -10,6 +10,7 @@ Targets `net11.0` only. Projects on .NET 10 keep using FS.Mediator 10.x. See the
 
 ### Breaking changes
 
+- `IGarbageCollector` gained `RequestLargeObjectHeapCompaction()`; resource management no longer changes `GCSettings` directly, so custom collectors (test fakes) see that request too. Custom implementations must add the method.
 - Targets net11.0 only. Projects on .NET 10 should keep using FS.Mediator 10.0.x.
 - Microsoft.Extensions.DependencyInjection.Abstractions and Microsoft.Extensions.Logging.Abstractions are no longer package dependencies; they are part of the .NET 11 shared framework.
 - Streaming timeout, resource management and exception handling behaviors use their own options types (StreamingTimeoutOptions, StreamingResourceManagementOptions, StreamingExceptionHandlingOptions), derived from the request options. Registering both variants no longer makes the last registration win for both. Configure lambdas compile unchanged; only code that constructs these behaviors directly must pass the new type.

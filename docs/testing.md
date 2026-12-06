@@ -109,6 +109,7 @@ public sealed class FakeGc : IGarbageCollector
     public void Collect() => Collections++;
     public void Collect(int generation, GCCollectionMode mode = GCCollectionMode.Default, bool blocking = true) => Collections++;
     public void WaitForPendingFinalizers() { }
+    public void RequestLargeObjectHeapCompaction() { }
 }
 
 [Fact]
