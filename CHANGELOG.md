@@ -3,7 +3,7 @@
 All notable changes to FS.Mediator are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the package major version follows the .NET version it targets.
 
-## [11.0.0] - Unreleased
+## [11.0.0] - 2026-12-06
 
 Targets `net11.0` only. Projects on .NET 10 keep using FS.Mediator 10.x. See the
 [upgrade guide](docs/migration/upgrading.md).
