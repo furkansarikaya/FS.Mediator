@@ -1,120 +1,98 @@
-# Interceptors Guide
+# Interceptors
 
-## Interceptor Architecture
+Interceptors transform a request before it enters the pipeline and a response after it left it. Unlike behaviors they
+do not wrap the handler: a request interceptor returns the request to continue with, a response interceptor returns
+the response to hand to the caller.
 
-```mermaid
-flowchart TD
-    A[Client] -->|Request| B[Request Interceptors]
-    B --> C[Pipeline Behaviors]
-    C --> D[Handler]
-    D --> E[Response Interceptors]
-    E -->|Response| A
-```
+Order inside `SendAsync`:
 
-## Core Interfaces
+1. Typed request interceptors, in registration order
+2. Global request interceptors, in registration order
+3. Behaviors and the handler
+4. Typed response interceptors, in registration order
+5. Global response interceptors, in registration order
 
-### Request Interceptors
+Interceptors apply to `SendAsync` only; streams and notifications have none.
+
+## Typed interceptors
+
+Typed interceptors are bound to one request/response pair.
+
 ```csharp
-public interface IRequestInterceptor<TRequest, TResponse>
-    where TRequest : IRequest<TResponse>
+using FS.Mediator.Features.RequestHandling.Interceptors;
+
+public class TrimUserQueryInterceptor : IRequestInterceptor<GetUser, User>
 {
-    Task<TRequest> InterceptRequestAsync(TRequest request, CancellationToken ct);
+    public Task<GetUser> InterceptRequestAsync(GetUser request, CancellationToken cancellationToken = default)
+        => Task.FromResult(request with { Id = Math.Abs(request.Id) });
+}
+
+public class MaskEmailInterceptor : IResponseInterceptor<GetUser, User>
+{
+    public Task<User> InterceptResponseAsync(GetUser request, User response, CancellationToken cancellationToken = default)
+        => Task.FromResult(response with { Email = "***" });
 }
 ```
 
-### Response Interceptors
+Behaviors and the handler receive the request returned by the last request interceptor.
+
+## Global interceptors
+
+Global interceptors see every request as `object`.
+
 ```csharp
-public interface IResponseInterceptor<TRequest, TResponse>
-    where TRequest : IRequest<TResponse>
+public class AuditRequestInterceptor(ILogger<AuditRequestInterceptor> logger) : IGlobalRequestInterceptor
 {
-    Task<TResponse> InterceptResponseAsync(TRequest request, TResponse response, CancellationToken ct);
-}
-```
-
-## Creating Interceptors
-
-### Request Validation Example
-```csharp
-public class ValidationInterceptor<TRequest, TResponse> 
-    : IRequestInterceptor<TRequest, TResponse>
-    where TRequest : IRequest<TResponse>
-{
-    private readonly IValidator<TRequest> _validator;
-
-    public ValidationInterceptor(IValidator<TRequest> validator)
+    public Task<object> InterceptRequestAsync(object request, CancellationToken cancellationToken = default)
     {
-        _validator = validator;
+        logger.LogInformation("Request {Type}", request.GetType().Name);
+        return Task.FromResult(request);
     }
 
-    public async Task<TRequest> InterceptRequestAsync(
-        TRequest request, 
-        CancellationToken ct)
-    {
-        var results = await _validator.ValidateAsync(request, ct);
-        if (!results.IsValid)
-        {
-            throw new ValidationException(results.Errors);
-        }
-        return request;
-    }
+    // Optional. The default implementation returns true for every request type.
+    public bool ShouldIntercept(Type requestType) => requestType.Namespace?.StartsWith("Billing") != true;
 }
-```
 
-### Response Transformation Example
-```mermaid
-flowchart LR
-    A[Raw Response] --> B[Transform]
-    B --> C[Add Metadata]
-    C --> D[Return Enriched]
-```
-
-```csharp
-public class EnrichmentInterceptor<TRequest, TResponse> 
-    : IResponseInterceptor<TRequest, TResponse>
-    where TRequest : IRequest<TResponse>
+public class AuditResponseInterceptor : IGlobalResponseInterceptor
 {
-    public Task<TResponse> InterceptResponseAsync(
-        TRequest request,
-        TResponse response,
-        CancellationToken ct)
-    {
-        if (response is IEnrichable enrichable)
-        {
-            enrichable.Metadata.Add("ProcessedAt", DateTime.UtcNow);
-            enrichable.Metadata.Add("CorrelationId", Guid.NewGuid());
-        }
-        return Task.FromResult(response);
-    }
+    public Task<object?> InterceptResponseAsync(object request, object? response, CancellationToken cancellationToken = default)
+        => Task.FromResult(response);
+
+    // Optional: bool ShouldIntercept(Type requestType, Type responseType) => true;
 }
 ```
+
+A global interceptor must return an object of the same request (or response) type it received; the mediator casts
+the result back, so returning a different type throws `InvalidCastException`.
 
 ## Registration
 
-### Standard Registration
+Interceptor classes in the assemblies passed to `AddFSMediator` are registered automatically (scoped). Nothing else
+is needed, and there is no "interceptor behavior" to add.
+
+For interceptors that live elsewhere, need another lifetime, or need a factory, register them explicitly:
+
 ```csharp
-services.AddMediator(cfg =>
-{
-    cfg.AddRequestInterceptor<CreateOrderCommand, OrderResult, ValidationInterceptor<CreateOrderCommand, OrderResult>>();
-    cfg.AddResponseInterceptor<GetUserQuery, UserDto, EnrichmentInterceptor<GetUserQuery, UserDto>>();
-});
+services.AddRequestInterceptor<GetUser, User, TrimUserQueryInterceptor>();
+services.AddResponseInterceptor<GetUser, User, MaskEmailInterceptor>(ServiceLifetime.Singleton);
+services.AddRequestInterceptor<GetUser, User, TrimUserQueryInterceptor>(sp => new TrimUserQueryInterceptor());
+services.AddGlobalRequestInterceptor<AuditRequestInterceptor>();
+services.AddGlobalResponseInterceptor<AuditResponseInterceptor>();
 ```
 
-### Global Interceptors
-```csharp
-services.AddMediator(cfg =>
-{
-    cfg.AddGlobalRequestInterceptor<AuditInterceptor>();
-    cfg.AddGlobalResponseInterceptor<LoggingInterceptor>();
-});
-```
+All of these default to `ServiceLifetime.Scoped`. `AddRequestInterceptor` and `AddResponseInterceptor` have an
+overload taking a `Func<IServiceProvider, TInterceptor>` factory.
 
-## Best Practices
-1. **Single Responsibility**: Each interceptor should handle one concern
-2. **Idempotency**: Interceptors should be safely repeatable
-3. **Performance**: Avoid expensive operations in interceptors
-4. **Error Handling**: Cleanly handle and transform errors
+> **Do not register the same interceptor both ways.** The explicit methods always add a registration, so an
+> interceptor that was already found by the `AddFSMediator` scan and is then added explicitly runs twice.
 
-## Related Documentation
-- [Core Interfaces](../api-reference/core-interfaces.md)
-- [Custom Behaviors](custom-behaviors.md)
-- [Getting Started](../getting-started.md)
+## Interceptor or behavior?
+
+| Need | Use |
+|---|---|
+| Change the request or the response | Interceptor |
+| Run code around the handler (timing, try/catch, retry, short-circuit) | [Behavior](custom-behaviors.md) |
+| React to one request type before/after its handler | [Processor](processors.md) |
+
+Exceptions thrown by a request interceptor happen before the behaviors start, and exceptions thrown by a response
+interceptor happen after they finished; neither is seen by the exception handling, retry or logging behaviors.

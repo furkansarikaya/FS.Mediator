@@ -4,8 +4,7 @@ FS.Mediator has two health features:
 
 1. **`IMediatorHealthReporter`**: a snapshot of every circuit breaker circuit, for readiness probes and dashboards.
 2. **Streaming health check behavior** (`AddStreamingHealthCheckBehavior`): watches individual streams for stalls,
-   low throughput, memory growth and error rate. See [Resource management](../resilience/resource-management.md)
-   and the presets in the README.
+   low throughput, memory growth and error rate. See [Stream health checks](stream-health.md).
 
 This page covers the first.
 
@@ -43,6 +42,8 @@ a circuit appears after its behavior handled a first call.
 ### Changing the policy
 
 ```csharp
+using FS.Mediator.Features.HealthReporting.Models;
+
 services.AddMediatorHealthReporting(o =>
 {
     o.OpenCircuitStatus = MediatorHealthStatus.Degraded;                  // an open circuit only degrades
@@ -58,6 +59,11 @@ FS.Mediator does not depend on ASP.NET Core. In a web application, adapt the rep
 `Microsoft.Extensions.Diagnostics.HealthChecks`:
 
 ```csharp
+using FS.Mediator.Features.HealthReporting.Core;
+using FS.Mediator.Features.HealthReporting.Models;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
+
 public sealed class MediatorHealthCheck(IMediatorHealthReporter reporter) : IHealthCheck
 {
     public Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
@@ -91,4 +97,5 @@ pod does not fix that.
 ## Next Steps
 
 - [Tracing and metrics](metrics.md)
+- [Stream health checks](stream-health.md)
 - [Circuit breaker](../resilience/circuit-breaker.md)

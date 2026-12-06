@@ -1,125 +1,84 @@
-# FS.Mediator Logging Configuration
+# Logging
 
-```mermaid
-flowchart TD
-    A[Request] --> B[Logging Behavior]
-    B --> C[Log Filter]
-    C --> D[Log Formatter]
-    D --> E[Log Sink]
-    E --> F[Storage/Dashboard]
-```
+FS.Mediator logs through `Microsoft.Extensions.Logging` (`ILogger<T>`). It has no logging configuration of its own:
+providers, sinks, formats and minimum levels are whatever your host configures. Every built-in behavior takes an
+`ILogger<TBehavior>`, so the container must have logging registered (`services.AddLogging()`; ASP.NET Core and the
+generic host do this).
 
-## Built-in Logging Features
+The mediator core (dispatch, interceptors, publishing) does not log. Log entries come from the behaviors you register.
 
-### 1. Request/Response Logging
+## Logging behavior
+
 ```csharp
-services.AddFSMediator(cfg => 
-{
-    cfg.AddBehavior<RequestLoggingBehavior>();
-    cfg.AddBehavior<ResponseLoggingBehavior>();
-});
+services.AddLoggingBehavior();
 ```
 
-### 2. Structured Logging
+| Event | Level | Message template |
+|---|---|---|
+| Before the inner pipeline | Information | `Handling request {RequestName}` |
+| Success | Information | `Request {RequestName} handled successfully in {ElapsedMilliseconds}ms` |
+| Failure | Error (with the exception) | `Request {RequestName} failed after {ElapsedMilliseconds}ms` |
+
+`{RequestName}` is the request's type name. Request and response **contents are never logged**, so no payload data
+ends up in your logs through this behavior. The exception is rethrown after it is logged.
+
+The behavior has no options. Register it early (outermost) to log the final outcome and total duration once;
+registered inside retry it logs every attempt.
+
+## Performance behavior
+
+```csharp
+services.AddPerformanceBehavior(warningThresholdMs: 500);   // 500 is the default
+```
+
+Logs a warning, `Long running request detected: {RequestName} took {ElapsedMilliseconds}ms`, when a request that
+completed successfully took longer than the threshold. Failed requests are not measured. The threshold must be zero
+or greater.
+
+## Streaming
+
+`AddStreamingLoggingBehavior` and `AddStreamingPerformanceBehavior` are described in
+[Streaming behaviors](../streaming/behaviors.md#logging).
+
+## What the other behaviors log
+
+Category names are the behavior types (for example
+`FS.Mediator.Features.Retry.Behaviors.RetryBehavior`), so levels can be tuned per behavior.
+
+| Behavior | Information | Warning | Error | Debug |
+|---|---|---|---|---|
+| Retry | a retry starts; success after retries | an attempt failed and will be retried; attempts or time budget exhausted | — | first attempt; non-retryable exception |
+| Circuit breaker | half-open trial, trial succeeded | call rejected; state changed | — | — |
+| Timeout | — | request timed out | — | timeout in effect |
+| Validation | — | validation failed; each `Warning` failure | — | validator count; each `Info` failure |
+| Exception handling | — | exception handled with a recovery response | unhandled exception | — |
+| Pre/post processors | — | — | a post-processor threw | each processor run |
+| Resource management | cleanup applied and result | resource pressure detected | custom cleanup action failed | per-request monitoring details |
+| Backpressure | start, relief, final statistics | backpressure triggered | custom handler failed | drops, skips, delays |
+| Stream health checks | start, completion, final report | stall detected, high memory | stream failure | detailed memory statistics |
+
+Streaming retry logs the final failure at error level; the other streaming variants follow their request
+counterparts.
+
+## Tuning levels
+
+Standard `Microsoft.Extensions.Logging` configuration applies. For example, in `appsettings.json`:
+
 ```json
 {
   "Logging": {
-    "FS.Mediator": {
-      "LogLevel": "Information",
-      "Formatter": "Json"
+    "LogLevel": {
+      "Default": "Information",
+      "FS.Mediator": "Warning",
+      "FS.Mediator.Features.Retry": "Information"
     }
   }
 }
 ```
 
-## Custom Logging Setup
+## Correlating with traces
 
-### Example: Serilog Configuration
-```csharp
-Log.Logger = new LoggerConfiguration()
-    .MinimumLevel.Information()
-    .Enrich.FromLogContext()
-    .WriteTo.Console(outputTemplate:
-        "[{Timestamp:HH:mm:ss} {Level}] {Message}{NewLine}{Exception}")
-    .WriteTo.File("logs/mediator-.txt", rollingInterval: RollingInterval.Day)
-    .CreateLogger();
-
-services.AddLogging(logging => 
-{
-    logging.AddSerilog();
-});
-```
-
-## Log Categories
-
-| Category | Description | Recommended Level |
-|----------|-------------|-------------------|
-| FS.Mediator.Core | Core mediator operations | Information |
-| FS.Mediator.Handlers | Handler execution | Debug |
-| FS.Mediator.Streaming | Streaming operations | Warning |
-| FS.Mediator.Pipeline | Pipeline behaviors | Trace |
-
-## Advanced Configuration
-
-### 1. Filtering Logs
-```csharp
-services.AddLogging(logging =>
-{
-    logging.AddFilter("FS.Mediator.Streaming", LogLevel.Warning);
-    logging.AddFilter<Microsoft.EntityFrameworkCore>(LogLevel.None);
-});
-```
-
-### 2. Enrichment
-```csharp
-services.AddFSMediator(cfg =>
-{
-    cfg.AddLogEnricher<CorrelationIdEnricher>();
-    cfg.AddLogEnricher<RequestTypeEnricher>();
-});
-```
-
-## Integration with Monitoring
-
-1. **ELK Stack**:
-   - Configure [Logstash input](https://www.elastic.co/guide/en/logstash/current/plugins-inputs-http.html)
-   - Create [Kibana dashboards](../monitoring/metrics.md)
-
-2. **Application Insights**:
-```csharp
-services.AddApplicationInsightsTelemetry();
-services.AddLogging(logging =>
-{
-    logging.AddApplicationInsights();
-});
-```
-
-## Best Practices
-
-1. **Performance**:
-   - Use async logging
-   - Avoid expensive operations in log messages
-
-2. **Security**:
-   - Sanitize sensitive data
-   - Use [structured logging](../monitoring/troubleshooting.md#logging)
-
-3. **Troubleshooting**:
-   - Include correlation IDs
-   - Log exceptions with context
-
-## Troubleshooting
-
-1. **Missing Logs**:
-   - Check log level configuration
-   - Verify logger category names
-
-2. **Performance Issues**:
-   - Review [Performance Tips](../streaming/performance-tips.md)
-   - Adjust log verbosity
-
-## Next Steps
-
-- [Explore Metrics](../monitoring/metrics.md) for monitoring
-- [Review Health Checks](../monitoring/health-checks.md) configurations
-- [Check API Reference](../api-reference/core-interfaces.md#logging)
+FS.Mediator creates one span per `SendAsync`, `CreateStream` and `PublishAsync` when a tracing listener is attached
+([Tracing and metrics](metrics.md)). Log entries written inside that span carry its trace and span ids if your
+logging setup records `Activity.Current` (the OpenTelemetry logging provider does; so does
+`LoggerFactoryOptions.ActivityTrackingOptions` for providers that write scopes).

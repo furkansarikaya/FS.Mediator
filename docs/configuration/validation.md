@@ -1,237 +1,117 @@
-# Validation Guide
+# Validation
 
-## Overview
+Validators check a request before it reaches its handler. FS.Mediator defines its own small `IValidator<T>`
+interface; it does not depend on FluentValidation or any other library (you can call one from inside a validator).
 
-```mermaid
-flowchart TD
-    A[Request] --> B[Validation Behavior]
-    B -->|Valid| C[Handler]
-    B -->|Invalid| D[ValidationException]
-    C --> E[Response]
-```
-
-FS.Mediator provides a first-class validation pipeline through the `IValidator<T>` interface. Validators run automatically before your handler executes, ensuring that only valid requests reach your business logic.
-
-## The IValidator&lt;T&gt; Interface
+## Write a validator
 
 ```csharp
-public interface IValidator<in TRequest>
+using FS.Mediator.Features.Validation.Core;
+using FS.Mediator.Features.Validation.Models;
+using FS.Mediator.Features.Validation.Models.Enums;
+
+public class GetUserValidator : IValidator<GetUser>
 {
-    Task<ValidationResult> ValidateAsync(TRequest request, CancellationToken ct);
-}
-```
-
-**Key Features**:
-- Generic type parameter ties the validator to a specific request type
-- Asynchronous validation supports database lookups and external checks
-- Returns a `ValidationResult` containing zero or more `ValidationFailure` entries
-
-## Creating a Validator
-
-### Basic Example
-
-```csharp
-public class CreateUserCommandValidator : IValidator<CreateUserCommand>
-{
-    public Task<ValidationResult> ValidateAsync(
-        CreateUserCommand request, CancellationToken ct)
+    public Task<IEnumerable<ValidationFailure>> ValidateAsync(GetUser request, CancellationToken cancellationToken = default)
     {
         var failures = new List<ValidationFailure>();
-
-        if (string.IsNullOrWhiteSpace(request.Name))
-            failures.Add(new ValidationFailure(nameof(request.Name), "Name is required."));
-
-        if (string.IsNullOrWhiteSpace(request.Email))
-            failures.Add(new ValidationFailure(nameof(request.Email), "Email is required."));
-        else if (!request.Email.Contains('@'))
-            failures.Add(new ValidationFailure(nameof(request.Email), "Email is not valid."));
-
-        return Task.FromResult(new ValidationResult(failures));
+        if (request.Id <= 0)
+            failures.Add(new ValidationFailure
+            {
+                PropertyName = nameof(request.Id),
+                ErrorMessage = "Id must be positive.",
+                ErrorCode = "USER_ID_RANGE",
+                AttemptedValue = request.Id,
+                Severity = ValidationSeverity.Error
+            });
+        return Task.FromResult<IEnumerable<ValidationFailure>>(failures);
     }
 }
 ```
 
-### Async Validator with Database Check
+Return an empty sequence when the request is valid.
+
+## Register
 
 ```csharp
-public class CreateOrderCommandValidator : IValidator<CreateOrderCommand>
-{
-    private readonly IProductRepository _products;
-
-    public CreateOrderCommandValidator(IProductRepository products)
-    {
-        _products = products;
-    }
-
-    public async Task<ValidationResult> ValidateAsync(
-        CreateOrderCommand request, CancellationToken ct)
-    {
-        var failures = new List<ValidationFailure>();
-
-        if (request.Quantity <= 0)
-            failures.Add(new ValidationFailure(nameof(request.Quantity), "Quantity must be positive.", ValidationSeverity.Error));
-
-        var product = await _products.GetByIdAsync(request.ProductId, ct);
-        if (product is null)
-            failures.Add(new ValidationFailure(nameof(request.ProductId), "Product not found.", ValidationSeverity.Error));
-        else if (product.Stock < request.Quantity)
-            failures.Add(new ValidationFailure(nameof(request.Quantity), "Insufficient stock.", ValidationSeverity.Warning));
-
-        return new ValidationResult(failures);
-    }
-}
+services
+    .AddFSMediator(typeof(Program).Assembly)   // finds every IValidator<T> in the assembly (scoped)
+    .AddValidationBehavior();                  // runs them
 ```
 
-## Severity Levels
+Both calls are needed: the scan registers validators, the behavior executes them. Validators are resolved from the
+container, so they can take dependencies.
 
-Each `ValidationFailure` can carry a severity level that determines how the pipeline treats it.
+## What the behavior does
 
-| Severity | Behavior | Use Case |
-|----------|----------|----------|
-| `Error` | Stops execution; throws `ValidationException` | Missing required fields, constraint violations |
-| `Warning` | Logged but does not stop execution | Soft limits, deprecation notices |
-| `Info` | Informational only; never blocks | Hints, suggestions |
+1. Resolves every `IValidator<TRequest>` for the request. With none registered the request passes straight through.
+2. Runs all of them concurrently and collects every failure.
+3. Logs `Warning` failures at warning level and `Info` failures at debug level.
+4. If at least one failure has severity `Error`, throws `ValidationException` and the handler does not run.
+   Otherwise the request continues.
 
-```csharp
-new ValidationFailure("Email", "Email domain is uncommon.", ValidationSeverity.Warning);
-new ValidationFailure("Name", "Name is required.", ValidationSeverity.Error);
-new ValidationFailure("Phone", "Consider adding a phone number.", ValidationSeverity.Info);
-```
+### Severities
 
-By default the validation behavior only throws `ValidationException` when at least one `Error`-level failure is present.
+| `ValidationSeverity` | Effect |
+|---|---|
+| `Error` (default) | Blocks the request: `ValidationException` |
+| `Warning` | Logged at warning level, request continues |
+| `Info` | Logged at debug level, request continues |
 
-## Registration
+### ValidationFailure
 
-### Auto-Scan (Recommended)
-
-When you call `AddFSMediator` with assembly scanning, validators are discovered and registered automatically:
-
-```csharp
-builder.Services.AddFSMediator(typeof(Program).Assembly);
-```
-
-All classes implementing `IValidator<T>` in the scanned assemblies are registered with `Scoped` lifetime.
-
-### Manual Registration
-
-```csharp
-builder.Services.AddFSMediator();
-builder.Services.AddScoped<IValidator<CreateUserCommand>, CreateUserCommandValidator>();
-builder.Services.AddScoped<IValidator<CreateOrderCommand>, CreateOrderCommandValidator>();
-```
-
-### Enabling the Validation Behavior
-
-```csharp
-builder.Services
-    .AddFSMediator(typeof(Program).Assembly)
-    .AddValidationBehavior();  // Adds the validation pipeline behavior
-```
-
-## Streaming Validation
-
-For streaming requests (`IStreamRequest<T>`), validation runs once before the stream begins. If validation fails, the stream is never opened:
-
-```mermaid
-flowchart LR
-    A[IStreamRequest] --> B{Validate}
-    B -->|Valid| C[Open Stream]
-    B -->|Invalid| D[ValidationException]
-    C --> E[yield items...]
-```
-
-```csharp
-public class SearchProductsQueryValidator : IValidator<SearchProductsQuery>
-{
-    public Task<ValidationResult> ValidateAsync(
-        SearchProductsQuery request, CancellationToken ct)
-    {
-        var failures = new List<ValidationFailure>();
-
-        if (string.IsNullOrWhiteSpace(request.SearchTerm))
-            failures.Add(new ValidationFailure(nameof(request.SearchTerm), "Search term is required."));
-
-        if (request.PageSize > 1000)
-            failures.Add(new ValidationFailure(nameof(request.PageSize), "Page size cannot exceed 1000."));
-
-        return Task.FromResult(new ValidationResult(failures));
-    }
-}
-```
+| Property | Type | Default |
+|---|---|---|
+| `PropertyName` | `string` | `""` |
+| `ErrorMessage` | `string` | `""` |
+| `AttemptedValue` | `object?` | `null` |
+| `ErrorCode` | `string?` | `null` |
+| `Severity` | `ValidationSeverity` | `Error` |
 
 ## Handling ValidationException
 
-### In ASP.NET Controllers
+```csharp
+using FS.Mediator.Features.Validation.Exceptions;
+
+try
+{
+    await mediator.SendAsync(new GetUser(-1), ct);
+}
+catch (ValidationException ex)
+{
+    foreach (var failure in ex.Failures)                       // error-level failures only
+        Console.WriteLine($"{failure.PropertyName}: {failure.ErrorMessage} ({failure.ErrorCode})");
+
+    IReadOnlyDictionary<string, IReadOnlyList<string>> byProperty = ex.FailuresByProperty;
+}
+```
+
+`Failures` holds the error-level failures; warnings and infos are not included. `FailuresByProperty` groups the
+messages by property name, which maps directly onto an RFC 7807 validation problem response
+(see the [Web API example](../examples/web-api/README.md)).
+
+## Streaming
+
+`AddStreamingValidationBehavior()` does the same for stream requests. Validation runs once, when enumeration starts
+(the first `MoveNextAsync`), not per item; a failing request throws `ValidationException` before the handler produces
+anything.
 
 ```csharp
-[ApiController]
-[Route("api/[controller]")]
-public class UsersController : ControllerBase
+services.AddStreamingValidationBehavior();
+
+public class ExportUsersValidator : IValidator<ExportUsers>
 {
-    private readonly IMediator _mediator;
-
-    public UsersController(IMediator mediator) => _mediator = mediator;
-
-    [HttpPost]
-    public async Task<IActionResult> Create(CreateUserCommand command, CancellationToken ct)
+    public Task<IEnumerable<ValidationFailure>> ValidateAsync(ExportUsers request, CancellationToken cancellationToken = default)
     {
-        try
-        {
-            var result = await _mediator.SendAsync(command, ct);
-            return Ok(result);
-        }
-        catch (ValidationException ex)
-        {
-            var errors = ex.Failures
-                .ToDictionary(f => f.PropertyName, f => new[] { f.ErrorMessage });
-            return ValidationProblem(new ValidationProblemDetails(errors));
-        }
+        IEnumerable<ValidationFailure> failures = request.Country.Length == 2
+            ? []
+            : [new ValidationFailure { PropertyName = nameof(request.Country), ErrorMessage = "Use a two-letter country code." }];
+        return Task.FromResult(failures);
     }
 }
 ```
 
-### In Minimal APIs
+## Where to place it
 
-```csharp
-app.MapPost("/api/users", async (CreateUserCommand command, IMediator mediator, CancellationToken ct) =>
-{
-    try
-    {
-        var result = await mediator.SendAsync(command, ct);
-        return Results.Ok(result);
-    }
-    catch (ValidationException ex)
-    {
-        return Results.ValidationProblem(
-            ex.Failures.ToDictionary(
-                f => f.PropertyName,
-                f => new[] { f.ErrorMessage }));
-    }
-});
-```
-
-### Global Exception Filter (Recommended)
-
-```csharp
-public class ValidationExceptionFilter : IExceptionFilter
-{
-    public void OnException(ExceptionContext context)
-    {
-        if (context.Exception is ValidationException ex)
-        {
-            var errors = ex.Failures
-                .ToDictionary(f => f.PropertyName, f => new[] { f.ErrorMessage });
-
-            context.Result = new BadRequestObjectResult(
-                new ValidationProblemDetails(errors));
-            context.ExceptionHandled = true;
-        }
-    }
-}
-```
-
-## Related Documentation
-- [Core Interfaces](../api-reference/core-interfaces.md)
-- [Exception Handling](exception-handling.md)
-- [Interceptors Guide](interceptors.md)
-- [Behavior Configuration](behaviors.md)
+Register validation before (outside) retry and circuit breaker so an invalid request is rejected once and is never
+counted as a dependency failure. See [ordering](behaviors.md#ordering).

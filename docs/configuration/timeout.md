@@ -1,207 +1,86 @@
-# Timeout Configuration Guide
+# Timeouts
 
-## Overview
-
-```mermaid
-flowchart TD
-    A[Request] --> B[TimeoutBehavior]
-    B --> C{Linked CTS}
-    C -->|Completes in time| D[Handler]
-    C -->|Exceeds timeout| E[MediatorTimeoutException]
-    D --> F[Response]
-```
-
-The timeout behavior wraps each request with a linked `CancellationTokenSource` that automatically cancels after the configured duration. This ensures that no single request can block your pipeline indefinitely, protecting both server resources and caller experience.
-
-## How It Works
-
-When the timeout behavior is active:
-
-1. A new `CancellationTokenSource` is created and linked to the caller's original `CancellationToken`
-2. The linked token is set to cancel after the configured timeout duration
-3. The linked token is passed down to the handler and all inner behaviors
-4. If the handler completes before the deadline, the response is returned normally
-5. If the deadline is reached first, the linked token fires cancellation and a `MediatorTimeoutException` is thrown
-
-Because the token is *linked*, cancellation from either the original token or the timeout will propagate correctly.
-
-## Enabling the Timeout Behavior
+## Request timeout
 
 ```csharp
-builder.Services
-    .AddFSMediator()
-    .AddTimeoutBehavior();  // Uses default options
+using FS.Mediator.Features.Timeout.Models.Enums;
+
+services.AddTimeoutBehavior(TimeoutPreset.ExternalApi);                         // 15 s
+// or
+services.AddTimeoutBehavior(o => o.DefaultTimeout = TimeSpan.FromSeconds(45));
+// or
+services.AddTimeoutBehavior();                                                  // 30 s
 ```
 
-## TimeoutOptions
+The behavior passes a cancellation token to the rest of the pipeline that is cancelled when the caller's token is
+cancelled or `DefaultTimeout` elapses. When the timeout fires, the resulting `OperationCanceledException` is replaced
+by `MediatorTimeoutException`:
 
 ```csharp
-builder.Services
-    .AddFSMediator()
-    .AddTimeoutBehavior(options =>
-    {
-        options.DefaultTimeout = TimeSpan.FromSeconds(30);
-    });
-```
+using FS.Mediator.Features.Timeout.Exceptions;
 
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| `DefaultTimeout` | `TimeSpan` | 30 seconds | The timeout applied to all requests unless overridden by a preset or per-request attribute |
-
-### Per-Request Timeout Attribute
-
-You can override the default on individual requests:
-
-```csharp
-[Timeout(seconds: 120)]
-public record GenerateReportQuery(int ReportId) : IRequest<ReportResult>;
-```
-
-## TimeoutPreset Enum
-
-For common scenarios, FS.Mediator provides a set of named presets:
-
-```csharp
-builder.Services
-    .AddFSMediator()
-    .AddTimeoutBehavior(TimeoutPreset.Standard);
-```
-
-| Preset | Duration | Use Case |
-|--------|----------|----------|
-| `QuickResponse` | 5 seconds | Fast lookups, cache hits, health checks |
-| `ExternalApi` | 15 seconds | Outbound HTTP calls, third-party integrations |
-| `Standard` | 30 seconds | General-purpose requests (default) |
-| `LongRunning` | 2 minutes | Report generation, complex aggregations |
-| `Batch` | 10 minutes | Bulk imports, batch processing jobs |
-
-### Preset Examples
-
-```csharp
-// Quick API endpoints
-builder.Services
-    .AddFSMediator()
-    .AddTimeoutBehavior(TimeoutPreset.QuickResponse);
-```
-
-```csharp
-// Background worker processing large batches
-builder.Services
-    .AddFSMediator()
-    .AddTimeoutBehavior(TimeoutPreset.Batch);
-```
-
-```csharp
-// Microservice calling external APIs
-builder.Services
-    .AddFSMediator()
-    .AddTimeoutBehavior(TimeoutPreset.ExternalApi);
-```
-
-## MediatorTimeoutException
-
-When a timeout occurs, a `MediatorTimeoutException` is thrown. It contains contextual information about what timed out:
-
-```csharp
-public class MediatorTimeoutException : OperationCanceledException
-{
-    public Type RequestType { get; }
-    public TimeSpan ConfiguredTimeout { get; }
-    public TimeSpan ElapsedTime { get; }
-}
-```
-
-### Handling the Exception
-
-```csharp
 try
 {
-    var result = await mediator.SendAsync(new GenerateReportQuery(42), ct);
-    return Ok(result);
+    await mediator.SendAsync(new GetUser(42), ct);
 }
 catch (MediatorTimeoutException ex)
 {
-    _logger.LogWarning(
-        "Request {RequestType} timed out after {Elapsed} (limit: {Timeout})",
-        ex.RequestType.Name, ex.ElapsedTime, ex.ConfiguredTimeout);
-
-    return StatusCode(504, "The operation timed out. Please try again later.");
+    Console.WriteLine($"{ex.RequestType.Name} exceeded {ex.ConfiguredTimeout}");
 }
 ```
 
-### Combining with Exception Handling Behavior
+- `MediatorTimeoutException` derives from `TimeoutException`; `RequestType` and `ConfiguredTimeout` say what timed out.
+- Cancellation by the caller is not a timeout: the `OperationCanceledException` propagates unchanged.
+- **The timeout is cooperative.** It cancels a token; a handler that ignores its `CancellationToken` keeps running
+  and `SendAsync` does not return until it finishes. Pass the token to everything the handler awaits.
+- The timeout is the same for every request type. There is no per-request timeout attribute or interface; if some
+  requests need a different limit, write a [custom behavior](custom-behaviors.md) constrained to them.
 
-You can also handle timeouts through the exception handling pipeline:
+### TimeoutOptions
 
-```csharp
-public class TimeoutExceptionHandler<TRequest>
-    : IExceptionHandler<TRequest, OperationResult, MediatorTimeoutException>
-    where TRequest : notnull
-{
-    public Task HandleAsync(
-        TRequest request,
-        MediatorTimeoutException exception,
-        ExceptionHandlingContext<OperationResult> context,
-        CancellationToken ct)
-    {
-        context.SetResponse(OperationResult.Timeout(
-            $"Operation timed out after {exception.ConfiguredTimeout.TotalSeconds}s"));
+| Option | Default | Valid values |
+|---|---|---|
+| `DefaultTimeout` | 30 s | Zero or greater and at most `uint.MaxValue - 1` ms (about 49.7 days), or `Timeout.InfiniteTimeSpan` for no limit. Anything else throws `ArgumentOutOfRangeException` at registration. |
 
-        return Task.CompletedTask;
-    }
-}
-```
+### Presets
 
-## Streaming Timeout Behavior
+| `TimeoutPreset` | `DefaultTimeout` |
+|---|---|
+| `QuickResponse` | 5 s |
+| `Standard` | 30 s |
+| `LongRunning` | 2 min |
+| `Batch` | 10 min |
+| `ExternalApi` | 15 s |
 
-For streaming requests, the timeout applies to the **entire stream lifetime**, not to individual items. The linked `CancellationToken` is active from the moment the stream opens until the last item is yielded or the stream is disposed:
+### Placement
 
-```mermaid
-flowchart LR
-    A[Stream Opens] --> B[Item 1]
-    B --> C[Item 2]
-    C --> D[...]
-    D --> E[Item N]
-    E --> F[Stream Closes]
-    A -.->|Timeout spans entire stream| F
-```
+- Inside retry (registered after it): each attempt gets the full timeout. `MediatorTimeoutException` is retried by
+  the default retry predicate, but not by `RetryPreset.HttpApi`.
+- Outside retry (registered before it): one limit for all attempts and their delays.
+
+## Streaming timeout
 
 ```csharp
-// A streaming request with a generous timeout for large result sets
-builder.Services
-    .AddFSMediator()
-    .AddTimeoutBehavior(TimeoutPreset.LongRunning);
-
-// In your handler, check the token between items
-public async IAsyncEnumerable<ProductDto> HandleAsync(
-    SearchProductsQuery query,
-    [EnumeratorCancellation] CancellationToken ct)
-{
-    await foreach (var product in _repository.SearchAsync(query.Term, ct))
-    {
-        ct.ThrowIfCancellationRequested();
-        yield return new ProductDto(product);
-    }
-}
+services.AddStreamingTimeoutBehavior(TimeoutPreset.LongRunning);                       // 2 min
+// or
+services.AddStreamingTimeoutBehavior(o => o.DefaultTimeout = TimeSpan.FromMinutes(5));
 ```
 
-If the timeout fires mid-stream, the consumer receives an `OperationCanceledException` on the next `MoveNextAsync` call.
+`StreamingTimeoutOptions` derives from `TimeoutOptions`; request and streaming timeouts are configured independently
+and the presets carry the same values.
 
-## Recommended Pipeline Order
+The streaming timeout is a budget for the **upstream** (the handler and the behaviors registered after this one):
 
-Place the timeout behavior **outside** retry and circuit breaker behaviors so that the overall timeout caps the total time including retries:
+- It limits the total time the upstream spends producing all of its items. It is **not** a time-between-items limit:
+  a stream that yields one item per second runs into a 2 minute timeout after about 120 items.
+- **Time spent waiting for the consumer does not count.** The clock runs only while the behavior is waiting for the
+  upstream's next item and is paused while an item waits to be taken. A slow consumer never makes a fast source time
+  out. To limit how long a caller may take to consume a stream, cancel the caller's token.
+- When the budget is spent, the upstream is cancelled, the items already produced are delivered, and then the
+  enumeration throws `MediatorTimeoutException`.
+- Caller cancellation and a consumer that stops early (`break`) are not timeouts.
 
-```csharp
-builder.Services
-    .AddFSMediator()
-    .AddLoggingBehavior()
-    .AddTimeoutBehavior(TimeoutPreset.Standard)   // Caps total time
-    .AddRetryBehavior(RetryPreset.Database)        // Retries within the timeout window
-    .AddCircuitBreakerBehavior(CircuitBreakerPreset.Balanced);
-```
+## Telemetry
 
-## Related Documentation
-- [Configuration Presets](presets.md)
-- [Exception Handling](exception-handling.md)
-- [Behavior Configuration](behaviors.md)
-- [Streaming Guide](../streaming/overview.md)
+Every timeout increments the `fs.mediator.timeouts` counter (operation `send` or `stream`). See
+[Tracing and metrics](../monitoring/metrics.md).

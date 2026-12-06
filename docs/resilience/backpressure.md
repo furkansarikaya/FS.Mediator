@@ -1,106 +1,117 @@
-# Backpressure Management in FS.Mediator
+# Backpressure
 
-```mermaid
-flowchart TD
-    P[Producer] -->|Items| B[Buffer]
-    B -->|Items| C[Consumer]
-    C -->|Backpressure Signal| B
-    B -->|Adjust| P
-```
+## Do you need it?
 
-## Backpressure Strategies
+FS.Mediator streams are pull-driven by default: the handler's `IAsyncEnumerable` produces the next item only when the
+consumer asks for it, and the built-in streaming behaviors keep it that way (they hold at most one item between the
+source and the consumer). A slow consumer therefore already slows the source down, with no buffering and no data
+loss. **Most streams need no backpressure behavior.**
 
-### 1. Buffer Strategy
+The backpressure behavior does something different: it puts a **bounded read-ahead buffer** between the source and
+the consumer, and applies a policy when that buffer fills up. Use it when the source should not be held back to the
+consumer's pace, for example:
+
+- the consumer is bursty and you want to smooth it out (`Buffer`, `Throttle`, `Block`);
+- the source is live data where old items lose their value, and losing some is better than falling behind (`Drop`,
+  `Sample`).
+
+## Register
+
 ```csharp
-services.AddFSMediator(cfg => 
+using FS.Mediator.Features.Backpressure.Models.Enums;
+
+services.AddStreamingBackpressureBehavior(BackpressurePreset.NoDataLoss);
+// or
+services.AddStreamingBackpressureBehavior(o =>
 {
-    cfg.AddStreamingBackpressure(
-        strategy: BackpressureStrategy.Buffer,
-        bufferSize: 1000,
-        highWaterMark: 800,
-        lowWaterMark: 200
-    );
+    o.Strategy = BackpressureStrategy.Throttle;
+    o.MaxBufferSize = 5_000;
+    o.HighWaterMarkThreshold = 0.8;
+    o.LowWaterMarkThreshold = 0.4;
+    o.MaxThrottleDelayMs = 500;
 });
 ```
 
-### 2. Throttle Strategy
+## How it works
+
+A background producer reads the upstream and writes into a buffer of `MaxBufferSize` items; the consumer reads from
+that buffer.
+
+- Backpressure **starts** when the number of buffered items reaches `MaxBufferSize × HighWaterMarkThreshold`.
+- It **ends** when the buffer has drained to `MaxBufferSize × LowWaterMarkThreshold` or below. The gap between the
+  two prevents rapid switching.
+- While it is inactive, items go straight into the buffer. The buffer never grows beyond `MaxBufferSize`: when it is
+  full, the producer waits.
+- While it is active, the configured strategy decides what happens to each item.
+
+When the consumer stops early or cancels, the producer is stopped too. An upstream failure reaches the consumer
+after the items already buffered.
+
+## Strategies
+
+| `BackpressureStrategy` | While backpressure is active | Loses items? |
+|---|---|---|
+| `Buffer` (default) | Keeps buffering. If the buffer is full, waits up to 1 second for room, then drops the item and logs a warning. | Only when the buffer stays full for 1 s |
+| `Drop` | Buffers the item if there is room; **when the buffer is full, discards the incoming item**. | Yes |
+| `Throttle` | Delays the producer before each item by `MaxThrottleDelayMs × (buffered ÷ MaxBufferSize)`, then buffers it. | No |
+| `Sample` | Keeps every `SampleRate`-th item (by position in the stream) and discards the rest. | Yes |
+| `Block` | Stops reading the upstream until the buffer has drained to the low watermark (checked every 100 ms), then buffers the item. After 30 seconds it proceeds regardless. | No |
+
+Notes:
+
+- `Drop` discards only when the buffer is completely full, not as soon as the high watermark is reached.
+- `Sample` with `SampleRate` = 1 keeps everything; 10 keeps one item in ten.
+- For lossless smoothing prefer `Throttle` or `Block`; for lossless processing without read-ahead, use no
+  backpressure behavior at all.
+
+## Options
+
+| Option | Default | Meaning | Valid values |
+|---|---|---|---|
+| `Strategy` | `Buffer` | See above | |
+| `MaxBufferSize` | 10,000 | Buffer capacity in items | ≥ 1 |
+| `HighWaterMarkThreshold` | 0.8 | Fraction of the buffer at which backpressure starts | ≥ 0 |
+| `LowWaterMarkThreshold` | 0.5 | Fraction at which it ends | ≥ 0 |
+| `MaxThrottleDelayMs` | 1000 | Longest delay of the `Throttle` strategy | |
+| `SampleRate` | 2 | The `Sample` strategy keeps one item in this many | ≥ 1 |
+| `CustomBackpressureTrigger` | `null` | `Func<BackpressureMetrics, bool>`: return `true` to start backpressure before the high watermark is reached | |
+| `CustomBackpressureHandler` | `null` | `Action<BackpressureContext>`: called during periodic monitoring (at most every 5 seconds, when an item arrives) while backpressure is active; exceptions it throws are logged | |
+| `CollectDetailedMetrics` | `true` | Logs item latency, periodic status and extra figures in the final statistics | |
+| `PreferNewerItems` | `true` | **No effect at present**: `Drop` always discards the incoming item | |
+| `MeasurementWindowSeconds` | 30 | **No effect at present** | |
+| `EnableAdaptiveBackpressure` | `false` | **No effect at present** | |
+
+Invalid values throw `ArgumentOutOfRangeException` when `AddStreamingBackpressureBehavior` is called.
+
+The three options marked "no effect" exist on `BackpressureOptions` and are set by some presets, but the behavior
+does not read them. They are listed here so nobody relies on them.
+
+### Custom trigger and handler
+
 ```csharp
-services.AddFSMediator(cfg => 
+services.AddStreamingBackpressureBehavior(o =>
 {
-    cfg.AddStreamingBackpressure(
-        strategy: BackpressureStrategy.Throttle,
-        maxItemsPerSecond: 500
-    );
+    o.Strategy = BackpressureStrategy.Throttle;
+    o.CustomBackpressureTrigger = metrics => metrics.MemoryUsage > 1_000_000_000;
+    o.CustomBackpressureHandler = context =>
+        Console.WriteLine($"{context.Strategy}: {context.Metrics.CurrentBufferSize}/{context.Metrics.MaxBufferSize}");
 });
 ```
 
-### 3. Drop Strategy
-```csharp
-services.AddFSMediator(cfg => 
-{
-    cfg.AddStreamingBackpressure(
-        strategy: BackpressureStrategy.Drop,
-        bufferSize: 500
-    );
-});
-```
+`BackpressureMetrics` carries `CurrentBufferSize`, `MaxBufferSize`, `ProducerRate`, `ConsumerRate`,
+`BackpressureDuration`, `MemoryUsage` and `CustomMetrics`. `BackpressureContext` carries `Strategy`, `Metrics`,
+`TriggeredAt`, `RequestType` and `Properties`.
 
-## Configuration Parameters
+## What gets logged
 
-| Parameter | Type | Description | Default |
-|-----------|------|-------------|---------|
-| strategy | enum | Buffer, Throttle, Drop, etc. | Buffer |
-| bufferSize | int | Max items to buffer | 1000 |
-| highWaterMark | int | When to slow down (percentage) | 80 |
-| lowWaterMark | int | When to resume (percentage) | 20 |
+- Information: start (with the strategy), backpressure relief, producer completion and final statistics (items
+  produced and consumed, strategy-specific figures such as drops, delays or skipped items).
+- Warning: backpressure triggered, `Buffer` timeouts, `Block` safety limit reached.
+- Debug: individual drops, skips and throttle delays.
 
-## Monitoring Backpressure
+Dropped and sampled-out items are reported through these logs only; the consumer is not told which items it did not
+receive.
 
-```mermaid
-flowchart LR
-    M[Metrics] --> D[Dashboard]
-    D --> A[Alert]
-    A --> T[Thresholds]
-```
+## Presets
 
-Key metrics to monitor:
-- `mediator_stream_buffer_usage`
-- `mediator_stream_backpressure_events`
-- `mediator_stream_dropped_items`
-
-See [Streaming Metrics](../monitoring/metrics.md#streaming) for setup.
-
-## Best Practices
-
-1. **Sizing Buffers**:
-   - Calculate based on average processing time
-   - Consider memory constraints
-
-2. **Strategy Selection**:
-   - Use Buffer for ordered, non-critical streams
-   - Use Throttle for consistent throughput
-   - Use Drop for real-time but non-critical data
-
-3. **Error Handling**:
-   - Implement fallback mechanisms
-   - Log backpressure events
-
-## Troubleshooting
-
-1. **High Memory Usage**:
-   - Reduce buffer sizes
-   - Switch to Drop strategy
-
-2. **Slow Processing**:
-   - Increase consumer parallelism
-   - Optimize handler performance
-
-3. **Data Loss**:
-   - Implement retry mechanisms
-   - Consider persistent buffers
-
-## Next Steps
-
-- [Review Streaming Documentation](../streaming/advanced-streaming.md)
-- [Explore Resilience Patterns](../resilience/overview.md)
-- [Check Performance Tips](../streaming/performance-tips.md)
+See [Presets: BackpressurePreset](../configuration/presets.md#backpressurepreset).
