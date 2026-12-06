@@ -8,13 +8,16 @@ namespace FS.Mediator.Features.CircuitBreaker.Models.Streaming;
 /// Manages circuit breaker state specifically for streaming operations.
 /// This is similar to the regular CircuitBreakerState but adapted for streaming semantics.
 /// </summary>
-public class StreamingCircuitBreakerState(StreamingCircuitBreakerOptions options)
+public class StreamingCircuitBreakerState(StreamingCircuitBreakerOptions options, TimeProvider? timeProvider = null)
 {
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+    private DateTime UtcNow => _timeProvider.GetUtcNow().UtcDateTime;
+
     private readonly object _stateLock = new();
     private readonly Queue<StreamingOperationResult> _streamHistory = new();
     
     private CircuitState _currentState = CircuitState.Closed;
-    private DateTime _lastStateChangeTime = DateTime.UtcNow;
+    private DateTime _lastStateChangeTime = (timeProvider ?? TimeProvider.System).GetUtcNow().UtcDateTime;
     private int _halfOpenStreamCount = 0;
 
     public CircuitState CurrentState
@@ -40,7 +43,7 @@ public class StreamingCircuitBreakerState(StreamingCircuitBreakerOptions options
                     return true;
                 
                 case CircuitState.Open:
-                    if (DateTime.UtcNow - _lastStateChangeTime < options.DurationOfBreak) return false;
+                    if (UtcNow - _lastStateChangeTime < options.DurationOfBreak) return false;
                     TransitionToHalfOpen();
                     return true;
 
@@ -68,7 +71,7 @@ public class StreamingCircuitBreakerState(StreamingCircuitBreakerOptions options
             var result = new StreamingOperationResult
             {
                 Success = effectiveSuccess,
-                Timestamp = DateTime.UtcNow,
+                Timestamp = UtcNow,
                 ItemCount = metrics.ItemCount,
                 Duration = metrics.Duration ?? TimeSpan.Zero
             };
@@ -119,7 +122,7 @@ public class StreamingCircuitBreakerState(StreamingCircuitBreakerOptions options
 
     private void CleanupOldStreams()
     {
-        var cutoff = DateTime.UtcNow - options.SamplingDuration;
+        var cutoff = UtcNow - options.SamplingDuration;
         
         while (_streamHistory.Count > 0 && _streamHistory.Peek().Timestamp < cutoff)
         {
@@ -130,21 +133,21 @@ public class StreamingCircuitBreakerState(StreamingCircuitBreakerOptions options
     private void TransitionToOpen()
     {
         _currentState = CircuitState.Open;
-        _lastStateChangeTime = DateTime.UtcNow;
+        _lastStateChangeTime = UtcNow;
         _halfOpenStreamCount = 0;
     }
 
     private void TransitionToHalfOpen()
     {
         _currentState = CircuitState.HalfOpen;
-        _lastStateChangeTime = DateTime.UtcNow;
+        _lastStateChangeTime = UtcNow;
         _halfOpenStreamCount = 0;
     }
 
     private void TransitionToClosed()
     {
         _currentState = CircuitState.Closed;
-        _lastStateChangeTime = DateTime.UtcNow;
+        _lastStateChangeTime = UtcNow;
         _halfOpenStreamCount = 0;
         _streamHistory.Clear(); // Start fresh
     }

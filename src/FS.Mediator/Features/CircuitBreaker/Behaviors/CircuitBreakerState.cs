@@ -16,16 +16,21 @@ public class CircuitBreakerState
     private readonly ConcurrentQueue<RequestResult> _requestHistory = new();
     
     private CircuitState _currentState = CircuitState.Closed;
-    private DateTime _lastStateChangeTime = DateTime.UtcNow;
+    private readonly TimeProvider _timeProvider;
+    private DateTime _lastStateChangeTime;
+
+    private DateTime UtcNow => _timeProvider.GetUtcNow().UtcDateTime;
     private int _halfOpenRequestCount = 0;
 
     /// <summary>
     /// Initializes a new circuit breaker state with the specified options.
     /// </summary>
     /// <param name="options">Configuration options for the circuit breaker</param>
-    public CircuitBreakerState(CircuitBreakerOptions options)
+    public CircuitBreakerState(CircuitBreakerOptions options, TimeProvider? timeProvider = null)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
+        _timeProvider = timeProvider ?? TimeProvider.System;
+        _lastStateChangeTime = UtcNow;
     }
 
     /// <summary>
@@ -60,7 +65,7 @@ public class CircuitBreakerState
                 
                 case CircuitState.Open:
                     // Check if it's time to try half-open
-                    if (DateTime.UtcNow - _lastStateChangeTime >= _options.DurationOfBreak)
+                    if (UtcNow - _lastStateChangeTime >= _options.DurationOfBreak)
                     {
                         TransitionToHalfOpen();
                         return true; // Allow the first trial request
@@ -95,7 +100,7 @@ public class CircuitBreakerState
             var result = new RequestResult
             {
                 Success = success,
-                Timestamp = DateTime.UtcNow
+                Timestamp = UtcNow
             };
             
             _requestHistory.Enqueue(result);
@@ -154,7 +159,7 @@ public class CircuitBreakerState
     /// </summary>
     private void CleanupOldRequests()
     {
-        var cutoff = DateTime.UtcNow - _options.SamplingDuration;
+        var cutoff = UtcNow - _options.SamplingDuration;
         
         while (_requestHistory.TryPeek(out var result) && result.Timestamp < cutoff)
         {
@@ -165,21 +170,21 @@ public class CircuitBreakerState
     private void TransitionToOpen()
     {
         _currentState = CircuitState.Open;
-        _lastStateChangeTime = DateTime.UtcNow;
+        _lastStateChangeTime = UtcNow;
         _halfOpenRequestCount = 0;
     }
 
     private void TransitionToHalfOpen()
     {
         _currentState = CircuitState.HalfOpen;
-        _lastStateChangeTime = DateTime.UtcNow;
+        _lastStateChangeTime = UtcNow;
         _halfOpenRequestCount = 0;
     }
 
     private void TransitionToClosed()
     {
         _currentState = CircuitState.Closed;
-        _lastStateChangeTime = DateTime.UtcNow;
+        _lastStateChangeTime = UtcNow;
         _halfOpenRequestCount = 0;
         // Clear history on successful recovery to start fresh
         while (_requestHistory.TryDequeue(out _)) { }

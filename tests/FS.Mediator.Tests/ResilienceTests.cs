@@ -41,7 +41,7 @@ public class ResilienceTests
     [Fact]
     public async Task Retry_recovers_from_transient_failures()
     {
-        var (mediator, log, _) = TestHost.Build(s => s.AddRetryBehavior(o =>
+        var host = TestHost.Build(s => s.AddRetryBehavior(o =>
         {
             o.MaxRetryAttempts = 3;
             o.InitialDelay = TimeSpan.FromMilliseconds(1);
@@ -49,16 +49,17 @@ public class ResilienceTests
             o.ShouldRetryPredicate = ex => ex is TransientTestException;
         }));
 
-        var result = await mediator.SendAsync(new FlakyRequest("a", FailuresBeforeSuccess: 2), Ct);
+        var result = await host.Time.RunAsync(
+            host.Mediator.SendAsync(new FlakyRequest("a", FailuresBeforeSuccess: 2), Ct), TimeSpan.FromMilliseconds(1));
 
         Assert.Equal("ok after 3", result);
-        Assert.Equal(3, log.Entries.Count);
+        Assert.Equal(3, host.Log.Entries.Count);
     }
 
     [Fact]
     public async Task Retry_gives_up_after_max_attempts()
     {
-        var (mediator, log, _) = TestHost.Build(s => s.AddRetryBehavior(o =>
+        var host = TestHost.Build(s => s.AddRetryBehavior(o =>
         {
             o.MaxRetryAttempts = 2;
             o.InitialDelay = TimeSpan.FromMilliseconds(1);
@@ -66,10 +67,10 @@ public class ResilienceTests
             o.ShouldRetryPredicate = ex => ex is TransientTestException;
         }));
 
-        await Assert.ThrowsAsync<TransientTestException>(
-            () => mediator.SendAsync(new FlakyRequest("b", FailuresBeforeSuccess: 100), Ct));
+        await Assert.ThrowsAsync<TransientTestException>(() => host.Time.RunAsync(
+            host.Mediator.SendAsync(new FlakyRequest("b", FailuresBeforeSuccess: 100), Ct), TimeSpan.FromMilliseconds(1)));
 
-        Assert.Equal(3, log.Entries.Count); // first attempt + 2 retries
+        Assert.Equal(3, host.Log.Entries.Count); // first attempt + 2 retries
     }
 
     [Fact]

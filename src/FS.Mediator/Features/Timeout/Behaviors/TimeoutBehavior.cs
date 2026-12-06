@@ -36,11 +36,13 @@ namespace FS.Mediator.Features.Timeout.Behaviors;
 /// <typeparam name="TResponse">The type of response returned by the request.</typeparam>
 public class TimeoutBehavior<TRequest, TResponse>(
     ILogger<TimeoutBehavior<TRequest, TResponse>> logger,
-    TimeoutOptions options) : IPipelineBehavior<TRequest, TResponse>
+    TimeoutOptions options,
+    TimeProvider? timeProvider = null) : IPipelineBehavior<TRequest, TResponse>
     where TRequest : IRequest<TResponse>
 {
     private readonly ILogger<TimeoutBehavior<TRequest, TResponse>> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     private readonly TimeoutOptions _options = options ?? throw new ArgumentNullException(nameof(options));
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
     /// <inheritdoc />
     public async Task<TResponse> HandleAsync(TRequest request, RequestHandlerDelegate<TResponse> next, CancellationToken cancellationToken = default)
@@ -52,8 +54,8 @@ public class TimeoutBehavior<TRequest, TResponse>(
 
         // Create a linked token source that cancels when either the caller's token
         // or our timeout token fires - whichever comes first
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutCts.CancelAfter(timeout);
+        using var timerCts = new CancellationTokenSource(timeout, _timeProvider);
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timerCts.Token);
 
         try
         {

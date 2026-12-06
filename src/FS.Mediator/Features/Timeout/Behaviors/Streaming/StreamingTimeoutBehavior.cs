@@ -41,11 +41,13 @@ namespace FS.Mediator.Features.Timeout.Behaviors.Streaming;
 /// <typeparam name="TResponse">The type of each item in the stream.</typeparam>
 public class StreamingTimeoutBehavior<TRequest, TResponse>(
     ILogger<StreamingTimeoutBehavior<TRequest, TResponse>> logger,
-    TimeoutOptions options) : IStreamPipelineBehavior<TRequest, TResponse>
+    TimeoutOptions options,
+    TimeProvider? timeProvider = null) : IStreamPipelineBehavior<TRequest, TResponse>
     where TRequest : IStreamRequest<TResponse>
 {
     private readonly ILogger<StreamingTimeoutBehavior<TRequest, TResponse>> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     private readonly TimeoutOptions _options = options ?? throw new ArgumentNullException(nameof(options));
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
     /// <inheritdoc />
     public async IAsyncEnumerable<TResponse> HandleAsync(
@@ -59,8 +61,8 @@ public class StreamingTimeoutBehavior<TRequest, TResponse>(
         _logger.LogDebug("Starting streaming request {RequestName} with timeout of {Timeout}s", requestName, timeout.TotalSeconds);
 
         // Create a linked token source for timeout enforcement
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutCts.CancelAfter(timeout);
+        using var timerCts = new CancellationTokenSource(timeout, _timeProvider);
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timerCts.Token);
 
         var channel = Channel.CreateUnbounded<TResponse>();
         var reader = channel.Reader;

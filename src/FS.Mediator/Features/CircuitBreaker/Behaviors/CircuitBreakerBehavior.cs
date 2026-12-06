@@ -21,11 +21,13 @@ namespace FS.Mediator.Features.CircuitBreaker.Behaviors;
 /// <typeparam name="TResponse">The type of response returned by the request.</typeparam>
 public class CircuitBreakerBehavior<TRequest, TResponse>(
     ILogger<CircuitBreakerBehavior<TRequest, TResponse>> logger,
-    CircuitBreakerOptions options) : IPipelineBehavior<TRequest, TResponse>
+    CircuitBreakerOptions options,
+    TimeProvider? timeProvider = null) : IPipelineBehavior<TRequest, TResponse>
     where TRequest : IRequest<TResponse>
 {
     private readonly ILogger<CircuitBreakerBehavior<TRequest, TResponse>> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     private readonly CircuitBreakerOptions _options = options ?? throw new ArgumentNullException(nameof(options));
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     
     // Static concurrent dictionary to maintain circuit breaker state per request type
     // This ensures that different request types have independent circuit breakers
@@ -38,7 +40,7 @@ public class CircuitBreakerBehavior<TRequest, TResponse>(
         var requestName = requestType.Name;
         
         // Get or create circuit breaker state for this request type
-        var circuitState = CircuitStates.GetOrAdd(requestType, _ => new CircuitBreakerState(_options));
+        var circuitState = CircuitStates.GetOrAdd(requestType, _ => new CircuitBreakerState(_options, _timeProvider));
         
         // Check if the circuit breaker allows this request
         if (!circuitState.ShouldAllowRequest())

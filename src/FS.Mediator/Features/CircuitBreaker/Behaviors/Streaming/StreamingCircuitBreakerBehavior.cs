@@ -24,6 +24,7 @@ public class StreamingCircuitBreakerBehavior<TRequest, TResponse> : IStreamPipel
 {
     private readonly ILogger<StreamingCircuitBreakerBehavior<TRequest, TResponse>> _logger;
     private readonly StreamingCircuitBreakerOptions _options;
+    private readonly TimeProvider _timeProvider;
     
     // Static state shared across all instances for this request type
     private static readonly Dictionary<Type, StreamingCircuitBreakerState> CircuitStates = new();
@@ -31,10 +32,12 @@ public class StreamingCircuitBreakerBehavior<TRequest, TResponse> : IStreamPipel
 
     public StreamingCircuitBreakerBehavior(
         ILogger<StreamingCircuitBreakerBehavior<TRequest, TResponse>> logger,
-        StreamingCircuitBreakerOptions options)
+        StreamingCircuitBreakerOptions options,
+        TimeProvider? timeProvider = null)
     {
         _logger = logger;
         _options = options;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     public async IAsyncEnumerable<TResponse> HandleAsync(
@@ -51,7 +54,7 @@ public class StreamingCircuitBreakerBehavior<TRequest, TResponse> : IStreamPipel
         {
             if (!CircuitStates.TryGetValue(requestType, out var existingState))
             {
-                existingState = new StreamingCircuitBreakerState(_options);
+                existingState = new StreamingCircuitBreakerState(_options, _timeProvider);
                 CircuitStates[requestType] = existingState;
             }
 
@@ -74,7 +77,7 @@ public class StreamingCircuitBreakerBehavior<TRequest, TResponse> : IStreamPipel
         var channel = Channel.CreateUnbounded<TResponse>();
         var reader = channel.Reader;
         var writer = channel.Writer;
-        var streamMetrics = new StreamingOperationMetrics();
+        var streamMetrics = new StreamingOperationMetrics { StartTime = _timeProvider.GetUtcNow().UtcDateTime };
 
         // Process stream with circuit breaker monitoring in background task
         var processingTask = Task.Run(async () =>
@@ -90,7 +93,7 @@ public class StreamingCircuitBreakerBehavior<TRequest, TResponse> : IStreamPipel
 
                 // Stream completed successfully
                 streamMetrics.CompletedSuccessfully = true;
-                streamMetrics.EndTime = DateTime.UtcNow;
+                streamMetrics.EndTime = _timeProvider.GetUtcNow().UtcDateTime;
 
                 // Record successful stream execution
                 circuitState.RecordStreamResult(true, streamMetrics);
@@ -104,7 +107,7 @@ public class StreamingCircuitBreakerBehavior<TRequest, TResponse> : IStreamPipel
             catch (Exception ex)
             {
                 streamMetrics.CompletedSuccessfully = false;
-                streamMetrics.EndTime = DateTime.UtcNow;
+                streamMetrics.EndTime = _timeProvider.GetUtcNow().UtcDateTime;
                 streamMetrics.LastError = ex;
                 streamMetrics.ErrorCount = 1;
 

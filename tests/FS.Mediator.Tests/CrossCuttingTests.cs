@@ -61,11 +61,11 @@ public class ExplodeHandler : IRequestHandler<Explode, int>
 // ---- Timeout ----
 public record SlowRequest(TimeSpan Delay) : IRequest<string>;
 
-public class SlowRequestHandler : IRequestHandler<SlowRequest, string>
+public class SlowRequestHandler(TimeProvider time) : IRequestHandler<SlowRequest, string>
 {
     public async Task<string> HandleAsync(SlowRequest request, CancellationToken cancellationToken = default)
     {
-        await Task.Delay(request.Delay, cancellationToken);
+        await Task.Delay(request.Delay, time, cancellationToken);
         return "done";
     }
 }
@@ -168,11 +168,14 @@ public class CrossCuttingTests
     [Fact]
     public async Task Timeout_wraps_expired_request_in_MediatorTimeoutException()
     {
-        var timeout = TimeSpan.FromMilliseconds(50);
-        var (mediator, _, _) = TestHost.Build(s => s.AddTimeoutBehavior(o => o.DefaultTimeout = timeout));
+        var timeout = TimeSpan.FromSeconds(5);
+        var host = TestHost.Build(s => s.AddTimeoutBehavior(o => o.DefaultTimeout = timeout));
 
-        var ex = await Assert.ThrowsAsync<MediatorTimeoutException>(
-            () => mediator.SendAsync(new SlowRequest(TimeSpan.FromSeconds(10)), Ct));
+        var send = host.Mediator.SendAsync(new SlowRequest(TimeSpan.FromSeconds(10)), Ct);
+        await host.Time.WaitForTimersAsync(2); // timeout timer + handler delay
+        host.Time.Advance(timeout);
+
+        var ex = await Assert.ThrowsAsync<MediatorTimeoutException>(() => send);
 
         Assert.Equal(typeof(SlowRequest), ex.RequestType);
         Assert.Equal(timeout, ex.ConfiguredTimeout);
@@ -181,19 +184,26 @@ public class CrossCuttingTests
     [Fact]
     public async Task Timeout_lets_fast_requests_through()
     {
-        var (mediator, _, _) = TestHost.Build(s => s.AddTimeoutBehavior(o => o.DefaultTimeout = TimeSpan.FromSeconds(5)));
+        var host = TestHost.Build(s => s.AddTimeoutBehavior(o => o.DefaultTimeout = TimeSpan.FromSeconds(5)));
 
-        Assert.Equal("done", await mediator.SendAsync(new SlowRequest(TimeSpan.FromMilliseconds(1)), Ct));
+        var send = host.Mediator.SendAsync(new SlowRequest(TimeSpan.FromSeconds(1)), Ct);
+        await host.Time.WaitForTimersAsync(2);
+        host.Time.Advance(TimeSpan.FromSeconds(1));
+
+        Assert.Equal("done", await send);
     }
 
     [Fact]
     public async Task Timeout_does_not_wrap_caller_cancellation()
     {
-        var (mediator, _, _) = TestHost.Build(s => s.AddTimeoutBehavior(o => o.DefaultTimeout = TimeSpan.FromSeconds(30)));
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+        var host = TestHost.Build(s => s.AddTimeoutBehavior(o => o.DefaultTimeout = TimeSpan.FromSeconds(30)));
+        using var cts = new CancellationTokenSource();
 
-        var ex = await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => mediator.SendAsync(new SlowRequest(TimeSpan.FromSeconds(10)), cts.Token));
+        var send = host.Mediator.SendAsync(new SlowRequest(TimeSpan.FromSeconds(10)), cts.Token);
+        await host.Time.WaitForTimersAsync(2);
+        await cts.CancelAsync();
+
+        var ex = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => send);
 
         Assert.IsNotType<MediatorTimeoutException>(ex);
     }
