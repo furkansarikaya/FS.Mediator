@@ -18,9 +18,9 @@ public static class StreamParallelExtensions
     /// <param name="source">The stream to transform.</param>
     /// <param name="selector">
     /// The asynchronous transform. Each call receives a token that is cancelled when the enumeration is cancelled,
-    /// another call or the source fails, or the consumer stops early. Calls are started on the enumerating thread and
-    /// run synchronously until their first <c>await</c>, as with <c>AsyncEnumerable.Select</c>; offload CPU-bound
-    /// work inside the selector (for example with <see cref="Task.Run(Func{Task})"/>) to run it in parallel.
+    /// another call or the source fails, or the consumer stops early. Each call runs on the thread pool, like the
+    /// body of <see cref="Parallel.ForEachAsync{TSource}(IAsyncEnumerable{TSource}, ParallelOptions, Func{TSource, CancellationToken, ValueTask})"/>,
+    /// so CPU-bound and synchronous selectors run in parallel too.
     /// </param>
     /// <param name="maxDegreeOfParallelism">The maximum number of concurrent <paramref name="selector"/> calls; at least 1.</param>
     /// <param name="preserveOrder">
@@ -131,18 +131,15 @@ public static class StreamParallelExtensions
         }
     }
 
-    /// <summary>Starts a call; a synchronous throw becomes a faulted task so it is handled like an asynchronous one.</summary>
+    /// <summary>
+    /// Starts a call on the thread pool so synchronous or CPU-bound selectors run in parallel; a throw becomes a
+    /// faulted task. The call is always started (CancellationToken.None) so it observes cancellation through its own
+    /// token and every started call is awaited before the enumeration ends.
+    /// </summary>
     private static Task<TResult> Run<TSource, TResult>(Func<TSource, CancellationToken, ValueTask<TResult>> selector,
         TSource item, CancellationToken cancellationToken)
     {
-        try
-        {
-            return selector(item, cancellationToken).AsTask();
-        }
-        catch (Exception ex)
-        {
-            return Task.FromException<TResult>(ex);
-        }
+        return Task.Run(() => selector(item, cancellationToken).AsTask(), CancellationToken.None);
     }
 
     /// <summary>Index of the next result to emit, or -1 if none is ready.</summary>

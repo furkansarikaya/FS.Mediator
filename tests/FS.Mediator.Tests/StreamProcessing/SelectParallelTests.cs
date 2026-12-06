@@ -13,7 +13,7 @@ public class SelectParallelTests
         var selector = new GatedSelector();
         var results = Enumerable.Range(0, 4).ToAsyncEnumerable().SelectParallel(selector.Invoke, 4).ToListAsync(Ct).AsTask();
 
-        await TestTimeProvider.WaitUntilAsync(() => selector.Started == 4, "4 calls running");
+        await selector.WhenStarted(4);
         selector.Release(3);
         selector.Release(2);
         selector.Release(1);
@@ -33,7 +33,7 @@ public class SelectParallelTests
             .GetAsyncEnumerator(Ct);
 
         var next = results.MoveNextAsync().AsTask();
-        await TestTimeProvider.WaitUntilAsync(() => selector.Started == 3, "3 calls running");
+        await selector.WhenStarted(3);
 
         selector.Release(2);
         Assert.True(await next);
@@ -63,13 +63,13 @@ public class SelectParallelTests
         source.Complete();
         var results = source.Read().SelectParallel(selector.Invoke, 2, preserveOrder).ToListAsync(Ct).AsTask();
 
-        await TestTimeProvider.WaitUntilAsync(() => selector.Started == 2, "2 calls running");
+        await selector.WhenStarted(2);
         Assert.Equal(2, source.Reads); // the window is full: no third item is read
 
         for (var i = 0; i < 6; i++)
         {
             var expectedStarted = Math.Min(i + 2, 6);
-            await TestTimeProvider.WaitUntilAsync(() => selector.Started == expectedStarted, $"{expectedStarted} calls started");
+            await selector.WhenStarted(expectedStarted);
             Assert.True(selector.Running <= 2);
             selector.Release(i);
         }
@@ -80,6 +80,35 @@ public class SelectParallelTests
         Assert.Equal([0, 10, 20, 30, 40, 50], preserveOrder ? emitted : emitted.Order());
         Assert.Equal(2, selector.MaxRunning);
         Assert.True(source.Finished);
+    }
+
+    [ThreadStatic] private static bool _insideMoveNext;
+
+    [Fact]
+    public async Task Selectors_never_run_inline_on_the_consumer_thread()
+    {
+        // Regression: calls were started inline on the enumerating thread, so a selector that never awaits (CPU-bound
+        // work) ran one at a time, blocking the consumer. A call that runs inside MoveNextAsync's synchronous part would
+        // see the thread-static flag set by the consumer around that call.
+        var inlineCalls = 0;
+        await using var e = Enumerable.Range(0, 8).ToAsyncEnumerable().SelectParallel((item, _) =>
+        {
+            if (_insideMoveNext) Interlocked.Increment(ref inlineCalls);
+            return ValueTask.FromResult(item);
+        }, maxDegreeOfParallelism: 4).GetAsyncEnumerator(Ct);
+
+        var results = new List<int>();
+        while (true)
+        {
+            _insideMoveNext = true;
+            var move = e.MoveNextAsync();
+            _insideMoveNext = false;
+            if (!await move) break;
+            results.Add(e.Current);
+        }
+
+        Assert.Equal(Enumerable.Range(0, 8), results);
+        Assert.Equal(0, inlineCalls);
     }
 
     [Fact]
@@ -105,7 +134,7 @@ public class SelectParallelTests
         var next = results.MoveNextAsync().AsTask();
         await TestTimeProvider.WaitUntilAsync(() => source.Reads == 1, "read pending on an empty source");
         source.Push(5);
-        await TestTimeProvider.WaitUntilAsync(() => selector.Started == 1, "call 5 running");
+        await selector.WhenStarted(1);
         selector.Release(5);
 
         Assert.True(await next);
@@ -134,7 +163,7 @@ public class SelectParallelTests
         source.Push(0, 1, 2);
         var results = source.Read().SelectParallel(selector.Invoke, 3).ToListAsync(Ct).AsTask();
 
-        await TestTimeProvider.WaitUntilAsync(() => selector.Started == 3, "3 calls running");
+        await selector.WhenStarted(3);
         var failure = new StreamProcessingTestException();
         selector.Fail(1, failure);
 
@@ -162,7 +191,8 @@ public class SelectParallelTests
         source.Push(0);
         var results = source.Read().SelectParallel(selector.Invoke, 2).ToListAsync(Ct).AsTask();
 
-        await TestTimeProvider.WaitUntilAsync(() => selector.Started == 1 && source.Reads == 2, "call 0 running, read pending");
+        await selector.WhenStarted(1);
+        await TestTimeProvider.WaitUntilAsync(() => source.Reads == 2, "call 0 running, read pending");
         source.Fail(new StreamProcessingTestException());
 
         await Assert.ThrowsAsync<StreamProcessingTestException>(() => results);
@@ -192,7 +222,8 @@ public class SelectParallelTests
         var results = source.Read().SelectParallel(selector.Invoke, 3).GetAsyncEnumerator(Ct);
 
         var next = results.MoveNextAsync().AsTask();
-        await TestTimeProvider.WaitUntilAsync(() => selector.Started == 2 && source.Reads == 3, "2 calls running, read pending");
+        await selector.WhenStarted(2);
+        await TestTimeProvider.WaitUntilAsync(() => source.Reads == 3, "2 calls running, read pending");
         selector.Release(0);
         Assert.True(await next);
         Assert.Equal(0, results.Current);
@@ -229,7 +260,7 @@ public class SelectParallelTests
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         var results = source.Read().SelectParallel(selector.Invoke, 2).ToListAsync(cts.Token).AsTask();
 
-        await TestTimeProvider.WaitUntilAsync(() => selector.Started == 2, "2 calls running");
+        await selector.WhenStarted(2);
         await cts.CancelAsync();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => results);

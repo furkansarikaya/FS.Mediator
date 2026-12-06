@@ -88,6 +88,7 @@ internal sealed class ControlledSource<T>(bool honorCancellation = true)
 internal sealed class GatedSelector
 {
     private readonly ConcurrentDictionary<int, TaskCompletionSource<int>> _gates = new();
+    private readonly ConcurrentDictionary<int, TaskCompletionSource> _startedSignals = new();
     private int _running;
     private int _maxRunning;
     private int _started;
@@ -100,6 +101,18 @@ internal sealed class GatedSelector
 
     public void Release(int item) => Gate(item).TrySetResult(item * 10);
 
+    /// <summary>
+    /// Completes once <paramref name="count"/> calls have started. Signal-based rather than polled: calls start on the
+    /// thread pool, and a yield loop competing with them for pool threads makes the wait (and the test) slow and
+    /// variable. The real-time bound is only reached when the expected calls never start.
+    /// </summary>
+    public Task WhenStarted(int count)
+    {
+        var signal = _startedSignals.GetOrAdd(count, _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+        if (Started >= count) signal.TrySetResult();
+        return signal.Task.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
     public void Fail(int item, Exception failure) => Gate(item).TrySetException(failure);
 
     public async ValueTask<int> Invoke(int item, CancellationToken cancellationToken)
@@ -111,7 +124,11 @@ internal sealed class GatedSelector
         {
         }
 
-        Interlocked.Increment(ref _started);
+        var started = Interlocked.Increment(ref _started);
+        foreach (var (count, signal) in _startedSignals)
+        {
+            if (started >= count) signal.TrySetResult();
+        }
         try
         {
             return await Gate(item).Task.WaitAsync(cancellationToken);
