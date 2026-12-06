@@ -4,6 +4,7 @@ using FS.Mediator.Features.StreamHandling.Core;
 using FS.Mediator.Features.Timeout.Exceptions;
 using FS.Mediator.Features.Timeout.Models.Options;
 using Microsoft.Extensions.Logging;
+using FS.Mediator.Internal;
 
 namespace FS.Mediator.Features.Timeout.Behaviors.Streaming;
 
@@ -60,9 +61,11 @@ public class StreamingTimeoutBehavior<TRequest, TResponse>(
 
         _logger.LogDebug("Starting streaming request {RequestName} with timeout of {Timeout}s", requestName, timeout.TotalSeconds);
 
-        // Create a linked token source for timeout enforcement
+        // Create a linked token source for timeout enforcement. The consumer-left source lets the iterator stop the
+        // producer when the consumer abandons the stream, without that being mistaken for a timeout.
         using var timerCts = new CancellationTokenSource(timeout, _timeProvider);
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timerCts.Token);
+        using var consumerLeftCts = new CancellationTokenSource();
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timerCts.Token, consumerLeftCts.Token);
 
         var channel = Channel.CreateUnbounded<TResponse>();
         var reader = channel.Reader;
@@ -79,7 +82,7 @@ public class StreamingTimeoutBehavior<TRequest, TResponse>(
                     await writer.WriteAsync(item, timeoutCts.Token).ConfigureAwait(false);
                 }
             }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && !consumerLeftCts.IsCancellationRequested)
             {
                 // Our timeout fired, not the caller's cancellation
                 timedOut = true;
@@ -91,13 +94,21 @@ public class StreamingTimeoutBehavior<TRequest, TResponse>(
             }
         }, CancellationToken.None); // never skip the producer: only it completes the channel the consumer is reading
 
-        // Yield items from the channel - safe, no try-catch needed
-        await foreach (var item in reader.ReadAllAsync(cancellationToken))
+        try
         {
-            yield return item;
-        }
+            // Yield items from the channel - safe, no try-catch needed
+            await foreach (var item in reader.ReadAllAsync(cancellationToken))
+            {
+                yield return item;
+            }
 
-        await producerTask;
+            await producerTask;
+        }
+        finally
+        {
+            // No-op when the stream completed; stops the producer when the consumer left early
+            await BackgroundProducer.StopAsync(consumerLeftCts, producerTask);
+        }
 
         // After all buffered items are delivered, throw if we timed out
         if (timedOut)

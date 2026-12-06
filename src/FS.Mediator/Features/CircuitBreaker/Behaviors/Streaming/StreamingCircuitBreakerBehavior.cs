@@ -7,6 +7,7 @@ using FS.Mediator.Features.StreamHandling.Core;
 using FS.Mediator.Features.StreamHandling.Exceptions;
 using FS.Mediator.Features.StreamHandling.Models;
 using Microsoft.Extensions.Logging;
+using FS.Mediator.Internal;
 
 namespace FS.Mediator.Features.CircuitBreaker.Behaviors.Streaming;
 
@@ -91,16 +92,23 @@ public class StreamingCircuitBreakerBehavior<TRequest, TResponse> : IStreamPipel
         var writer = channel.Writer;
         var streamMetrics = new StreamingOperationMetrics { StartTime = _timeProvider.GetUtcNow().UtcDateTime };
 
-        // Process stream with circuit breaker monitoring in background task
+        // The producer gets its own token so it can be stopped when the consumer abandons the stream
+        using var producerCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var producerToken = producerCts.Token;
+
+        // Process stream with circuit breaker monitoring in background task. It always runs (even when the token is
+        // already cancelled): it owns the channel completion and must settle the stream admitted above.
         var processingTask = Task.Run(async () =>
         {
             try
             {
-                await foreach (var item in next(cancellationToken))
+                producerToken.ThrowIfCancellationRequested();
+
+                await foreach (var item in next(producerToken))
                 {
                     streamMetrics.ItemCount++;
-                    
-                    await writer.WriteAsync(item, cancellationToken).ConfigureAwait(false);
+
+                    await writer.WriteAsync(item, producerToken).ConfigureAwait(false);
                 }
 
                 // Stream completed successfully
@@ -115,6 +123,13 @@ public class StreamingCircuitBreakerBehavior<TRequest, TResponse> : IStreamPipel
                     _logger.LogInformation("Trial stream for {RequestName} succeeded with {ItemCount} items. Circuit breaker may transition to closed state",
                         requestName, streamMetrics.ItemCount);
                 }
+            }
+            catch (OperationCanceledException) when (producerToken.IsCancellationRequested)
+            {
+                // The caller cancelled or the consumer left: says nothing about the downstream's health.
+                // Record nothing, but free a half-open trial slot so the next stream can run the trial.
+                circuitState.ReleaseStream();
+                throw;
             }
             catch (Exception ex)
             {
@@ -144,28 +159,36 @@ public class StreamingCircuitBreakerBehavior<TRequest, TResponse> : IStreamPipel
             {
                 writer.Complete();
             }
-        }, cancellationToken);
+        }, CancellationToken.None);
 
-        // Yield items from channel - safe operation with no try-catch
-        await foreach (var item in reader.ReadAllAsync(cancellationToken))
-        {
-            yield return item; // ← Completely safe yielding
-        }
-
-        // Ensure processing completed and handle any errors
         try
         {
-            await processingTask;
-        }
-        catch (Exception ex)
-        {
-            throw new StreamingOperationException(
-                $"Circuit breaker protected stream failed for {requestName}",
-                streamMetrics.ItemCount,
-                ex)
+            // Yield items from channel - safe operation with no try-catch
+            await foreach (var item in reader.ReadAllAsync(cancellationToken))
             {
-                FailureTime = _timeProvider.GetUtcNow().UtcDateTime
-            };
+                yield return item; // ← Completely safe yielding
+            }
+
+            // Ensure processing completed and handle any errors
+            try
+            {
+                await processingTask;
+            }
+            catch (Exception ex)
+            {
+                throw new StreamingOperationException(
+                    $"Circuit breaker protected stream failed for {requestName}",
+                    streamMetrics.ItemCount,
+                    ex)
+                {
+                    FailureTime = _timeProvider.GetUtcNow().UtcDateTime
+                };
+            }
+        }
+        finally
+        {
+            // No-op when the stream completed; stops the producer when the consumer left early
+            await BackgroundProducer.StopAsync(producerCts, processingTask);
         }
     }
 }

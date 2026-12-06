@@ -5,6 +5,7 @@ using FS.Mediator.Features.StreamHandling.Core;
 using FS.Mediator.Features.StreamHandling.Exceptions;
 using FS.Mediator.Features.StreamHandling.Models;
 using Microsoft.Extensions.Logging;
+using FS.Mediator.Internal;
 
 namespace FS.Mediator.Features.Logging.Behaviors.Streaming;
 
@@ -71,6 +72,10 @@ public class StreamingLoggingBehavior<TRequest, TResponse> : IStreamPipelineBeha
         _logger.LogInformation("Starting stream processing for {RequestName} with correlation {CorrelationId}", 
             requestName, correlationId);
 
+        // The producer gets its own token so it can be stopped when the consumer abandons the stream
+        using var producerCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var producerToken = producerCts.Token;
+
         // Background task processes the stream with full error handling capability
         var processingTask = Task.Run(async () =>
         {
@@ -80,7 +85,7 @@ public class StreamingLoggingBehavior<TRequest, TResponse> : IStreamPipelineBeha
             try
             {
                 // Process the actual stream with try-catch (safe because no yield here)
-                await foreach (var item in next(cancellationToken))
+                await foreach (var item in next(producerToken))
                 {
                     metrics.ItemCount++;
 
@@ -98,7 +103,7 @@ public class StreamingLoggingBehavior<TRequest, TResponse> : IStreamPipelineBeha
                     }
 
                     // Write item to channel (this can throw but we handle it)
-                    await writer.WriteAsync(item, cancellationToken).ConfigureAwait(false);
+                    await writer.WriteAsync(item, producerToken).ConfigureAwait(false);
                 }
 
                 // Stream completed successfully
@@ -109,6 +114,12 @@ public class StreamingLoggingBehavior<TRequest, TResponse> : IStreamPipelineBeha
                 var finalRate = metrics.ItemCount > 0 ? metrics.ItemCount / duration.TotalSeconds : 0;
                 _logger.LogInformation("Stream {RequestName} completed successfully: {ItemCount} items in {Duration}ms ({ItemsPerSecond:F1} items/sec) - Correlation: {CorrelationId}",
                     requestName, metrics.ItemCount, (long)duration.TotalMilliseconds, finalRate, correlationId);
+            }
+            catch (OperationCanceledException) when (producerToken.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                // The consumer left early and stopped the producer: not a stream failure
+                _logger.LogInformation("Stream {RequestName} abandoned by its consumer after {ItemCount} items - Correlation: {CorrelationId}",
+                    requestName, metrics.ItemCount, correlationId);
             }
             catch (Exception ex)
             {
@@ -126,26 +137,34 @@ public class StreamingLoggingBehavior<TRequest, TResponse> : IStreamPipelineBeha
                 // Always close the channel to signal completion
                 writer.Complete();
             }
-        }, cancellationToken);
+        }, CancellationToken.None); // never skip the producer: only it completes the channel the consumer is reading
 
-        // Yield items from channel - this is completely safe and has no try-catch
-        await foreach (var item in reader.ReadAllAsync(cancellationToken))
-        {
-            yield return item; // ← Completely safe - no try-catch anywhere in this path
-        }
-
-        // Wait for processing task to complete and handle any final errors
         try
         {
-            await processingTask;
+            // Yield items from channel - this is completely safe and has no try-catch
+            await foreach (var item in reader.ReadAllAsync(cancellationToken))
+            {
+                yield return item; // ← Completely safe - no try-catch anywhere in this path
+            }
+
+            // Wait for processing task to complete and handle any final errors
+            try
+            {
+                await processingTask;
+            }
+            catch (Exception ex)
+            {
+                // If the processing task failed catastrophically, rethrow as streaming exception
+                throw new StreamingOperationException(
+                    $"Stream processing task failed for {requestName}",
+                    metrics.ItemCount,
+                    ex);
+            }
         }
-        catch (Exception ex)
+        finally
         {
-            // If the processing task failed catastrophically, rethrow as streaming exception
-            throw new StreamingOperationException(
-                $"Stream processing task failed for {requestName}",
-                metrics.ItemCount,
-                ex);
+            // No-op when the stream completed; stops the producer when the consumer left early
+            await BackgroundProducer.StopAsync(producerCts, processingTask);
         }
 
         // If stream failed, throw the original exception

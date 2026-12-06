@@ -3,6 +3,7 @@ using System.Threading.Channels;
 using FS.Mediator.Features.Performance.Models.Options;
 using FS.Mediator.Features.StreamHandling.Core;
 using Microsoft.Extensions.Logging;
+using FS.Mediator.Internal;
 
 namespace FS.Mediator.Features.Performance.Behaviors.Streaming;
 
@@ -50,6 +51,10 @@ public class StreamingPerformanceBehavior<TRequest, TResponse> : IStreamPipeline
         var reader = channel.Reader;
         var writer = channel.Writer;
 
+        // The producer gets its own token so it can be stopped when the consumer abandons the stream
+        using var producerCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var producerToken = producerCts.Token;
+
         // Performance monitoring happens in background task with full error handling capability
         var monitoringTask = Task.Run(async () =>
         {
@@ -60,7 +65,7 @@ public class StreamingPerformanceBehavior<TRequest, TResponse> : IStreamPipeline
 
             try
             {
-                await foreach (var item in next(cancellationToken))
+                await foreach (var item in next(producerToken))
                 {
                     itemCount++;
 
@@ -93,7 +98,7 @@ public class StreamingPerformanceBehavior<TRequest, TResponse> : IStreamPipeline
                     }
 
                     // Write to channel
-                    await writer.WriteAsync(item, cancellationToken).ConfigureAwait(false);
+                    await writer.WriteAsync(item, producerToken).ConfigureAwait(false);
                 }
 
                 // Final performance summary
@@ -111,6 +116,12 @@ public class StreamingPerformanceBehavior<TRequest, TResponse> : IStreamPipeline
                         requestName, totalDuration.TotalMilliseconds, itemCount, averageThroughput);
                 }
             }
+            catch (OperationCanceledException) when (producerToken.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                // The consumer left early and stopped the producer: not a monitoring failure
+                _logger.LogDebug("Stream {RequestName} abandoned by its consumer after {ItemCount} items", requestName, itemCount);
+                throw;
+            }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Performance monitoring failed for stream {RequestName}", requestName);
@@ -120,15 +131,23 @@ public class StreamingPerformanceBehavior<TRequest, TResponse> : IStreamPipeline
             {
                 writer.Complete();
             }
-        }, cancellationToken);
+        }, CancellationToken.None); // never skip the producer: only it completes the channel the consumer is reading
 
-        // Yield items from channel - completely safe with no error handling needed
-        await foreach (var item in reader.ReadAllAsync(cancellationToken))
+        try
         {
-            yield return item; // ← Safe yielding operation
-        }
+            // Yield items from channel - completely safe with no error handling needed
+            await foreach (var item in reader.ReadAllAsync(cancellationToken))
+            {
+                yield return item; // ← Safe yielding operation
+            }
 
-        // Ensure monitoring task completed
-        await monitoringTask;
+            // Ensure monitoring task completed
+            await monitoringTask;
+        }
+        finally
+        {
+            // No-op when the stream completed; stops the producer when the consumer left early
+            await BackgroundProducer.StopAsync(producerCts, monitoringTask);
+        }
     }
 }

@@ -86,7 +86,7 @@ public class StreamingCircuitBreakerState(StreamingCircuitBreakerOptions options
             {
                 // An ignored failure says nothing about recovery: give its half-open trial slot back,
                 // otherwise the circuit would stay half-open and reject every stream forever.
-                if (_currentState == CircuitState.HalfOpen) _halfOpenStreamCount = Math.Max(0, _halfOpenStreamCount - 1);
+                ReleaseTrialSlot();
                 return;
             }
 
@@ -128,6 +128,23 @@ public class StreamingCircuitBreakerState(StreamingCircuitBreakerOptions options
                     break;
             }
         }
+    }
+
+    /// <summary>
+    /// Ends an admitted stream without a verdict (it was cancelled before it could succeed or fail): nothing is
+    /// recorded and, while half-open, its trial slot is given back so a later stream can run the trial.
+    /// </summary>
+    internal void ReleaseStream()
+    {
+        lock (_stateLock)
+        {
+            ReleaseTrialSlot();
+        }
+    }
+
+    private void ReleaseTrialSlot()
+    {
+        if (_currentState == CircuitState.HalfOpen) _halfOpenStreamCount = Math.Max(0, _halfOpenStreamCount - 1);
     }
 
     private bool ShouldTripCircuit()

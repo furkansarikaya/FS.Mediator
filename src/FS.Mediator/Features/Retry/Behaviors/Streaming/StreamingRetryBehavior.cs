@@ -5,6 +5,7 @@ using FS.Mediator.Features.Retry.Models.Options;
 using FS.Mediator.Features.StreamHandling.Core;
 using FS.Mediator.Features.StreamHandling.Exceptions;
 using Microsoft.Extensions.Logging;
+using FS.Mediator.Internal;
 
 namespace FS.Mediator.Features.Retry.Behaviors.Streaming;
 
@@ -54,118 +55,132 @@ public class StreamingRetryBehavior<TRequest, TResponse> : IStreamPipelineBehavi
         var reader = channel.Reader;
         var writer = channel.Writer;
 
+        // The producer gets its own token so it can be stopped when the consumer abandons the stream
+        using var producerCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var producerToken = producerCts.Token;
+
         // Retry processing happens in background task with full error handling
         var retryTask = Task.Run(async () =>
         {
-            var startTimestamp = _timeProvider.GetTimestamp();
-            var totalItemsProcessed = 0L;
-            var attemptNumber = 0;
-            Exception? lastException = null;
-
-            while (attemptNumber <= _options.MaxRetryAttempts)
+            try
             {
-                if (attemptNumber > 0)
+                var startTimestamp = _timeProvider.GetTimestamp();
+                var totalItemsProcessed = 0L;
+                var attemptNumber = 0;
+                Exception? lastException = null;
+
+                while (attemptNumber <= _options.MaxRetryAttempts)
                 {
-                    _logger.LogInformation("Retrying stream {RequestName} (attempt {Attempt}/{MaxAttempts})",
-                        requestName, attemptNumber + 1, _options.MaxRetryAttempts + 1);
-
-                    // Waiting is outside the try block: cancelling the wait ends the operation instead of
-                    // being treated as another (retryable) stream failure.
-                    var delay = CalculateRetryDelay(attemptNumber);
-                    await Task.Delay(delay, _timeProvider, cancellationToken);
-
-                    // Check total timeout
-                    if (_timeProvider.GetElapsedTime(startTimestamp) >= _options.MaxTotalRetryTime)
-                    {
-                        _logger.LogWarning("Stream {RequestName} exceeded maximum retry time ({MaxTime}ms)",
-                            requestName, _options.MaxTotalRetryTime.TotalMilliseconds);
-
-                        // Surface the failure: returning here would end the stream as if it had succeeded.
-                        throw new StreamingOperationException(
-                            $"Stream exceeded maximum retry time of {_options.MaxTotalRetryTime.TotalMilliseconds}ms after {attemptNumber} attempts",
-                            totalItemsProcessed,
-                            lastException)
-                        {
-                            FailureTime = _timeProvider.GetUtcNow().UtcDateTime
-                        };
-                    }
-                }
-
-                try
-                {
-                    var itemsInThisAttempt = 0L;
-
-                    // Execute the stream attempt with full error handling
-                    await foreach (var item in next(cancellationToken))
-                    {
-                        itemsInThisAttempt++;
-                        totalItemsProcessed = itemsInThisAttempt; // For successful completion, this is the final count
-
-                        await writer.WriteAsync(item, cancellationToken).ConfigureAwait(false);
-                    }
-
-                    // If we reach here, the stream completed successfully
                     if (attemptNumber > 0)
                     {
-                        _logger.LogInformation("Stream {RequestName} succeeded after {Attempts} attempts, processed {ItemCount} items",
-                            requestName, attemptNumber + 1, totalItemsProcessed);
-                    }
+                        _logger.LogInformation("Retrying stream {RequestName} (attempt {Attempt}/{MaxAttempts})",
+                            requestName, attemptNumber + 1, _options.MaxRetryAttempts + 1);
 
-                    return; // Exit retry loop on success
-                }
-                catch (Exception ex)
-                {
-                    lastException = ex;
+                        // Waiting is outside the try block: cancelling the wait ends the operation instead of
+                        // being treated as another (retryable) stream failure.
+                        var delay = CalculateRetryDelay(attemptNumber);
+                        await Task.Delay(delay, _timeProvider, producerToken);
 
-                    // Check if this exception should trigger a retry
-                    if (!_options.ShouldRetryPredicate(ex))
-                    {
-                        _logger.LogDebug("Stream {RequestName} failed with non-retryable exception: {ExceptionType}",
-                            requestName, ex.GetType().Name);
-                        throw; // Non-retryable exception
-                    }
-
-                    // Check if we've exhausted retry attempts
-                    if (attemptNumber >= _options.MaxRetryAttempts)
-                    {
-                        _logger.LogError("Stream {RequestName} failed after {MaxAttempts} attempts. Final exception: {Exception}",
-                            requestName, _options.MaxRetryAttempts + 1, ex.Message);
-                        
-                        throw new StreamingOperationException(
-                            $"Stream failed after {_options.MaxRetryAttempts + 1} attempts",
-                            totalItemsProcessed,
-                            ex)
+                        // Check total timeout
+                        if (_timeProvider.GetElapsedTime(startTimestamp) >= _options.MaxTotalRetryTime)
                         {
-                            FailureTime = _timeProvider.GetUtcNow().UtcDateTime
-                        };
+                            _logger.LogWarning("Stream {RequestName} exceeded maximum retry time ({MaxTime}ms)",
+                                requestName, _options.MaxTotalRetryTime.TotalMilliseconds);
+
+                            // Surface the failure: returning here would end the stream as if it had succeeded.
+                            throw new StreamingOperationException(
+                                $"Stream exceeded maximum retry time of {_options.MaxTotalRetryTime.TotalMilliseconds}ms after {attemptNumber} attempts",
+                                totalItemsProcessed,
+                                lastException)
+                            {
+                                FailureTime = _timeProvider.GetUtcNow().UtcDateTime
+                            };
+                        }
                     }
 
-                    _logger.LogWarning("Stream {RequestName} attempt {Attempt} failed with {ExceptionType}: {Message}. Will retry...",
-                        requestName, attemptNumber + 1, ex.GetType().Name, ex.Message);
+                    try
+                    {
+                        var itemsInThisAttempt = 0L;
 
-                    attemptNumber++;
+                        // Execute the stream attempt with full error handling
+                        await foreach (var item in next(producerToken))
+                        {
+                            itemsInThisAttempt++;
+                            totalItemsProcessed = itemsInThisAttempt; // For successful completion, this is the final count
+
+                            await writer.WriteAsync(item, producerToken).ConfigureAwait(false);
+                        }
+
+                        // If we reach here, the stream completed successfully
+                        if (attemptNumber > 0)
+                        {
+                            _logger.LogInformation("Stream {RequestName} succeeded after {Attempts} attempts, processed {ItemCount} items",
+                                requestName, attemptNumber + 1, totalItemsProcessed);
+                        }
+
+                        return; // Exit retry loop on success
+                    }
+                    catch (OperationCanceledException) when (producerToken.IsCancellationRequested)
+                    {
+                        throw; // the caller cancelled or the consumer left: stop instead of retrying
+                    }
+                    catch (Exception ex)
+                    {
+                        lastException = ex;
+
+                        // Check if this exception should trigger a retry
+                        if (!_options.ShouldRetryPredicate(ex))
+                        {
+                            _logger.LogDebug("Stream {RequestName} failed with non-retryable exception: {ExceptionType}",
+                                requestName, ex.GetType().Name);
+                            throw; // Non-retryable exception
+                        }
+
+                        // Check if we've exhausted retry attempts
+                        if (attemptNumber >= _options.MaxRetryAttempts)
+                        {
+                            _logger.LogError("Stream {RequestName} failed after {MaxAttempts} attempts. Final exception: {Exception}",
+                                requestName, _options.MaxRetryAttempts + 1, ex.Message);
+                        
+                            throw new StreamingOperationException(
+                                $"Stream failed after {_options.MaxRetryAttempts + 1} attempts",
+                                totalItemsProcessed,
+                                ex)
+                            {
+                                FailureTime = _timeProvider.GetUtcNow().UtcDateTime
+                            };
+                        }
+
+                        _logger.LogWarning("Stream {RequestName} attempt {Attempt} failed with {ExceptionType}: {Message}. Will retry...",
+                            requestName, attemptNumber + 1, ex.GetType().Name, ex.Message);
+
+                        attemptNumber++;
+                    }
                 }
             }
-        }, cancellationToken);
-
-        // Start the retry task
-        var processingTask = retryTask.ContinueWith(t =>
-        {
-            writer.Complete();
-            if (t.IsFaulted && t.Exception != null)
+            finally
             {
-                throw t.Exception.GetBaseException();
+                // Always complete the channel, even when cancellation stopped the producer early
+                writer.Complete();
             }
-        }, cancellationToken);
+        }, CancellationToken.None); // never skip the producer: only it completes the channel the consumer is reading
 
-        // Yield items from channel - completely safe, no error handling needed here
-        await foreach (var item in reader.ReadAllAsync(cancellationToken))
+        try
         {
-            yield return item; // ← Safe yielding with no try-catch
-        }
+            // Yield items from channel - completely safe, no error handling needed here
+            await foreach (var item in reader.ReadAllAsync(cancellationToken))
+            {
+                yield return item; // ← Safe yielding with no try-catch
+            }
 
-        // Ensure processing completed and handle any errors
-        await processingTask;
+            // Ensure processing completed and surface any failure
+            await retryTask;
+        }
+        finally
+        {
+            // No-op when the stream completed; stops the producer when the consumer left early
+            await BackgroundProducer.StopAsync(producerCts, retryTask);
+        }
     }
 
     private TimeSpan CalculateRetryDelay(int attemptNumber)

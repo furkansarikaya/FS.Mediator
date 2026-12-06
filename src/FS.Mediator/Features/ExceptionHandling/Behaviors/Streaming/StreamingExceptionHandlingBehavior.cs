@@ -61,15 +61,23 @@ public class StreamingExceptionHandlingBehavior<TRequest, TResponse>(
         var writer = channel.Writer;
         Exception? caughtException = null;
 
+        // The producer gets its own token so it can be stopped when the consumer abandons the stream
+        using var producerCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var producerToken = producerCts.Token;
+
         // Background task processes the stream with full error handling capability
         var processingTask = Task.Run(async () =>
         {
             try
             {
-                await foreach (var item in next(cancellationToken))
+                await foreach (var item in next(producerToken))
                 {
-                    await writer.WriteAsync(item, cancellationToken).ConfigureAwait(false);
+                    await writer.WriteAsync(item, producerToken).ConfigureAwait(false);
                 }
+            }
+            catch (OperationCanceledException) when (producerToken.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                // The consumer left early and stopped the producer: not a stream failure, nobody to report it to
             }
             catch (Exception ex)
             {
@@ -86,16 +94,24 @@ public class StreamingExceptionHandlingBehavior<TRequest, TResponse>(
                 // Always close the channel to signal completion to the reader
                 writer.Complete();
             }
-        }, cancellationToken);
+        }, CancellationToken.None); // never skip the producer: only it completes the channel the consumer is reading
 
-        // Yield items from channel - completely safe, no try-catch needed
-        await foreach (var item in reader.ReadAllAsync(cancellationToken))
+        try
         {
-            yield return item;
-        }
+            // Yield items from channel - completely safe, no try-catch needed
+            await foreach (var item in reader.ReadAllAsync(cancellationToken))
+            {
+                yield return item;
+            }
 
-        // Wait for the processing task to complete
-        await processingTask;
+            // Wait for the processing task to complete
+            await processingTask;
+        }
+        finally
+        {
+            // No-op when the stream completed; stops the producer when the consumer left early
+            await BackgroundProducer.StopAsync(producerCts, processingTask);
+        }
 
         // After all items are delivered, handle the exception if one occurred
         if (caughtException != null)
