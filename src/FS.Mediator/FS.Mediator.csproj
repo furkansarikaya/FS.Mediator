@@ -71,6 +71,10 @@
               The ItemsSampled metric now counts kept items; skipped items are reported as ItemsSkippedBySampling.
             • ResourceManagementOptions.EnableDisposableResourceTracking and MaxTrackedDisposableResources are obsolete: they never had an effect.
             • Circuit breakers re-scanned the whole sampling window under a lock on every call (O(window)); the decision is now O(1).
+            • Streaming retry, timeout, circuit breaker, exception handling, logging, performance, resource management and health
+              check behaviors buffered the whole upstream in memory when the consumer was slower than the source (unbounded
+              channel). They now hand items over through a one-slot channel: the source is read only as fast as it is consumed.
+              Timeouts, retry budgets, stall detection and performance figures exclude the time spent waiting for the consumer.
             • IRequest / IRequestHandler&lt;TRequest&gt; existed but could not be sent, scanned or invoked; they now work end to end.
             • PublishAsync with an interface- or abstract-typed variable (e.g. INotification) silently ran no handler; it now
               dispatches by the runtime type, like PublishAsync(object).
