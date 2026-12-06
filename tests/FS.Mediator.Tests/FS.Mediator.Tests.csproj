@@ -26,4 +26,10 @@
         <Using Include="Xunit" />
     </ItemGroup>
 
+  <!-- Half the cores: with one test class per core the CPU saturates (first tests JIT-compile) and tests that hop
+       through the thread pool took 30-100 ms instead of ~5 ms. Same total time, stable per-test durations. -->
+  <ItemGroup>
+    <Content Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>
