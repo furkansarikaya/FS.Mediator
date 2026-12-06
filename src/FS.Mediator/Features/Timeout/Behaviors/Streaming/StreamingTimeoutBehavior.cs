@@ -89,7 +89,7 @@ public class StreamingTimeoutBehavior<TRequest, TResponse>(
             {
                 writer.Complete();
             }
-        }, timeoutCts.Token);
+        }, CancellationToken.None); // never skip the producer: only it completes the channel the consumer is reading
 
         // Yield items from the channel - safe, no try-catch needed
         await foreach (var item in reader.ReadAllAsync(cancellationToken))

@@ -8,6 +8,8 @@ namespace FS.Mediator.Features.CircuitBreaker.Models.Streaming;
 /// Manages circuit breaker state specifically for streaming operations.
 /// This is similar to the regular CircuitBreakerState but adapted for streaming semantics.
 /// </summary>
+/// <param name="options">Thresholds and timing for the circuit.</param>
+/// <param name="timeProvider">Clock used for the sampling window and break duration. Defaults to <see cref="TimeProvider.System"/>.</param>
 public class StreamingCircuitBreakerState(StreamingCircuitBreakerOptions options, TimeProvider? timeProvider = null)
 {
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
@@ -20,6 +22,9 @@ public class StreamingCircuitBreakerState(StreamingCircuitBreakerOptions options
     private DateTime _lastStateChangeTime = (timeProvider ?? TimeProvider.System).GetUtcNow().UtcDateTime;
     private int _halfOpenStreamCount = 0;
 
+    /// <summary>
+    /// Gets the current state of the circuit (Closed, Open or HalfOpen).
+    /// </summary>
     public CircuitState CurrentState
     {
         get
@@ -31,6 +36,12 @@ public class StreamingCircuitBreakerState(StreamingCircuitBreakerOptions options
         }
     }
 
+    /// <summary>
+    /// Decides whether a new stream may start. An open circuit moves to half-open once
+    /// <see cref="StreamingCircuitBreakerOptions.DurationOfBreak"/> has elapsed; a half-open circuit admits a
+    /// limited number of trial streams.
+    /// </summary>
+    /// <returns><c>true</c> if the stream may run; <c>false</c> if it must be rejected.</returns>
     public bool ShouldAllowStream()
     {
         lock (_stateLock)
@@ -45,6 +56,7 @@ public class StreamingCircuitBreakerState(StreamingCircuitBreakerOptions options
                 case CircuitState.Open:
                     if (UtcNow - _lastStateChangeTime < options.DurationOfBreak) return false;
                     TransitionToHalfOpen();
+                    _halfOpenStreamCount = 1; // this stream is the first trial and counts towards TrialRequestCount
                     return true;
 
                 case CircuitState.HalfOpen:
@@ -58,15 +70,28 @@ public class StreamingCircuitBreakerState(StreamingCircuitBreakerOptions options
         }
     }
 
+    /// <summary>
+    /// Records the outcome of a stream and updates the circuit state.
+    /// </summary>
+    /// <param name="success">Whether the stream completed without error.</param>
+    /// <param name="metrics">Metrics of the finished stream; its item count drives partial-success handling.</param>
+    /// <param name="exception">The failure, if any. Failures rejected by
+    /// <see cref="StreamingCircuitBreakerOptions.ShouldCountAsFailure"/> are not recorded.</param>
     public void RecordStreamResult(bool success, StreamingOperationMetrics metrics, Exception? exception = null)
     {
         lock (_stateLock)
         {
             var shouldCount = exception == null || options.ShouldCountAsFailure(exception);
-            if (!shouldCount) return;
+            if (!shouldCount)
+            {
+                // An ignored failure says nothing about recovery: give its half-open trial slot back,
+                // otherwise the circuit would stay half-open and reject every stream forever.
+                if (_currentState == CircuitState.HalfOpen) _halfOpenStreamCount = Math.Max(0, _halfOpenStreamCount - 1);
+                return;
+            }
 
             // For streaming, consider partial success
-            var effectiveSuccess = success || !success && options.PartialSuccessThreshold > 0 && metrics.ItemCount >= options.PartialSuccessThreshold;
+            var effectiveSuccess = success || options.PartialSuccessThreshold > 0 && metrics.ItemCount >= options.PartialSuccessThreshold;
 
             var result = new StreamingOperationResult
             {

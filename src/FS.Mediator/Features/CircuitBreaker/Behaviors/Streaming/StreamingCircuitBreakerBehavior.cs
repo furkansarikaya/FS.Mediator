@@ -30,6 +30,14 @@ public class StreamingCircuitBreakerBehavior<TRequest, TResponse> : IStreamPipel
     private static readonly Dictionary<Type, StreamingCircuitBreakerState> CircuitStates = new();
     private static readonly object StateLock = new();
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="StreamingCircuitBreakerBehavior{TRequest, TResponse}"/> class.
+    /// </summary>
+    /// <param name="logger">Logger used to report rejected streams and state transitions.</param>
+    /// <param name="options">Circuit breaker thresholds and timing.</param>
+    /// <param name="timeProvider">
+    /// Clock used for break durations, the sampling window and stream metrics. Defaults to <see cref="TimeProvider.System"/>.
+    /// </param>
     public StreamingCircuitBreakerBehavior(
         ILogger<StreamingCircuitBreakerBehavior<TRequest, TResponse>> logger,
         StreamingCircuitBreakerOptions options,
@@ -40,6 +48,7 @@ public class StreamingCircuitBreakerBehavior<TRequest, TResponse> : IStreamPipel
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
+    /// <inheritdoc />
     public async IAsyncEnumerable<TResponse> HandleAsync(
         TRequest request, 
         StreamRequestHandlerDelegate<TResponse> next,
@@ -65,7 +74,10 @@ public class StreamingCircuitBreakerBehavior<TRequest, TResponse> : IStreamPipel
         if (!circuitState.ShouldAllowStream())
         {
             _logger.LogWarning("Circuit breaker is open for {RequestName}. Stream rejected to prevent cascade failure", requestName);
-            throw new StreamingOperationException($"Circuit breaker is open for {requestName}", 0);
+            throw new StreamingOperationException($"Circuit breaker is open for {requestName}", 0)
+            {
+                FailureTime = _timeProvider.GetUtcNow().UtcDateTime
+            };
         }
 
         var currentState = circuitState.CurrentState;
@@ -150,7 +162,10 @@ public class StreamingCircuitBreakerBehavior<TRequest, TResponse> : IStreamPipel
             throw new StreamingOperationException(
                 $"Circuit breaker protected stream failed for {requestName}",
                 streamMetrics.ItemCount,
-                ex);
+                ex)
+            {
+                FailureTime = _timeProvider.GetUtcNow().UtcDateTime
+            };
         }
     }
 }
