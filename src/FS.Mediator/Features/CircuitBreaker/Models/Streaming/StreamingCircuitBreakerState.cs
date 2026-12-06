@@ -1,6 +1,8 @@
 using FS.Mediator.Features.CircuitBreaker.Models.Enums;
+using FS.Mediator.Features.CircuitBreaker.Behaviors;
 using FS.Mediator.Features.CircuitBreaker.Models.Options;
 using FS.Mediator.Features.StreamHandling.Models;
+using FS.Mediator.Features.Telemetry;
 
 namespace FS.Mediator.Features.CircuitBreaker.Models.Streaming;
 
@@ -25,6 +27,9 @@ public class StreamingCircuitBreakerState(StreamingCircuitBreakerOptions options
     private DateTime _lastStateChangeTime = (timeProvider ?? TimeProvider.System).GetUtcNow().UtcDateTime;
     private int _halfOpenStreamCount = 0;
 
+    /// <summary>Request type reported on transition metrics; set by the streaming circuit breaker behavior.</summary>
+    internal string? TelemetryRequestType { get; init; }
+
     /// <summary>
     /// Gets the current state of the circuit (Closed, Open or HalfOpen).
     /// </summary>
@@ -47,29 +52,43 @@ public class StreamingCircuitBreakerState(StreamingCircuitBreakerOptions options
     /// <returns><c>true</c> if the stream may run; <c>false</c> if it must be rejected.</returns>
     public bool ShouldAllowStream()
     {
+        CircuitState before, after;
+        bool allowed;
         lock (_stateLock)
         {
-            CleanupOldStreams();
+            before = _currentState;
+            allowed = ShouldAllowStreamCore();
+            after = _currentState;
+        }
+
+        // Reported outside the lock: listeners run synchronously.
+        if (before != after)
+            MediatorInstrumentation.RecordTransition(TelemetryRequestType, MediatorInstrumentation.Stream, after);
+        return allowed;
+    }
+
+    private bool ShouldAllowStreamCore()
+    {
+        CleanupOldStreams();
+        
+        switch (_currentState)
+        {
+            case CircuitState.Closed:
+                return true;
             
-            switch (_currentState)
-            {
-                case CircuitState.Closed:
-                    return true;
-                
-                case CircuitState.Open:
-                    if (UtcNow - _lastStateChangeTime < options.DurationOfBreak) return false;
-                    TransitionToHalfOpen();
-                    _halfOpenStreamCount = 1; // this stream is the first trial and counts towards TrialRequestCount
-                    return true;
+            case CircuitState.Open:
+                if (UtcNow - _lastStateChangeTime < options.DurationOfBreak) return false;
+                TransitionToHalfOpen();
+                _halfOpenStreamCount = 1; // this stream is the first trial and counts towards TrialRequestCount
+                return true;
 
-                case CircuitState.HalfOpen:
-                    if (_halfOpenStreamCount >= options.TrialRequestCount) return false;
-                    _halfOpenStreamCount++;
-                    return true;
+            case CircuitState.HalfOpen:
+                if (_halfOpenStreamCount >= options.TrialRequestCount) return false;
+                _halfOpenStreamCount++;
+                return true;
 
-                default:
-                    return true;
-            }
+            default:
+                return true;
         }
     }
 
@@ -82,47 +101,58 @@ public class StreamingCircuitBreakerState(StreamingCircuitBreakerOptions options
     /// <see cref="StreamingCircuitBreakerOptions.ShouldCountAsFailure"/> are not recorded.</param>
     public void RecordStreamResult(bool success, StreamingOperationMetrics metrics, Exception? exception = null)
     {
+        CircuitState before, after;
         lock (_stateLock)
         {
-            var shouldCount = exception == null || options.ShouldCountAsFailure(exception);
-            if (!shouldCount)
-            {
-                // An ignored failure says nothing about recovery: give its half-open trial slot back,
-                // otherwise the circuit would stay half-open and reject every stream forever.
-                ReleaseTrialSlot();
-                return;
-            }
+            before = _currentState;
+            RecordStreamResultCore(success, metrics, exception);
+            after = _currentState;
+        }
 
-            // For streaming, consider partial success
-            var effectiveSuccess = success || options.PartialSuccessThreshold > 0 && metrics.ItemCount >= options.PartialSuccessThreshold;
+        if (before != after)
+            MediatorInstrumentation.RecordTransition(TelemetryRequestType, MediatorInstrumentation.Stream, after);
+    }
 
-            _streamHistory.Enqueue((effectiveSuccess, UtcNow));
-            if (!effectiveSuccess) _failureCount++;
-            CleanupOldStreams();
+    private void RecordStreamResultCore(bool success, StreamingOperationMetrics metrics, Exception? exception)
+    {
+        var shouldCount = exception == null || options.ShouldCountAsFailure(exception);
+        if (!shouldCount)
+        {
+            // An ignored failure says nothing about recovery: give its half-open trial slot back,
+            // otherwise the circuit would stay half-open and reject every stream forever.
+            ReleaseTrialSlot();
+            return;
+        }
 
-            switch (_currentState)
-            {
-                case CircuitState.Closed:
-                    if (ShouldTripCircuit())
+        // For streaming, consider partial success
+        var effectiveSuccess = success || options.PartialSuccessThreshold > 0 && metrics.ItemCount >= options.PartialSuccessThreshold;
+
+        _streamHistory.Enqueue((effectiveSuccess, UtcNow));
+        if (!effectiveSuccess) _failureCount++;
+        CleanupOldStreams();
+
+        switch (_currentState)
+        {
+            case CircuitState.Closed:
+                if (ShouldTripCircuit())
+                {
+                    TransitionToOpen();
+                }
+                break;
+            
+            case CircuitState.HalfOpen:
+                if (effectiveSuccess)
+                {
+                    if (_halfOpenStreamCount >= options.TrialRequestCount)
                     {
-                        TransitionToOpen();
+                        TransitionToClosed();
                     }
-                    break;
-                
-                case CircuitState.HalfOpen:
-                    if (effectiveSuccess)
-                    {
-                        if (_halfOpenStreamCount >= options.TrialRequestCount)
-                        {
-                            TransitionToClosed();
-                        }
-                    }
-                    else
-                    {
-                        TransitionToOpen();
-                    }
-                    break;
-            }
+                }
+                else
+                {
+                    TransitionToOpen();
+                }
+                break;
         }
     }
 
@@ -164,6 +194,20 @@ public class StreamingCircuitBreakerState(StreamingCircuitBreakerOptions options
         {
             _streamHistory.Dequeue();
             if (!result.Success) _failureCount--;
+        }
+    }
+
+    /// <summary>
+    /// Read-only view of the circuit for health reporting: nothing is changed, so an open circuit whose break has
+    /// elapsed is reported <see cref="CircuitState.HalfOpen"/> (the next stream is admitted as a trial) while it is
+    /// still stored as open.
+    /// </summary>
+    internal CircuitBreakerSnapshot GetSnapshot()
+    {
+        lock (_stateLock)
+        {
+            return CircuitBreakerSnapshot.Create(_currentState, _streamHistory, UtcNow, options.SamplingDuration,
+                options.DurationOfBreak, _lastStateChangeTime);
         }
     }
 

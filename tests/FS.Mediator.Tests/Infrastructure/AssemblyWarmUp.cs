@@ -1,8 +1,13 @@
+using System.Diagnostics;
+using System.Diagnostics.Metrics;
 using System.Runtime.CompilerServices;
 using FS.Mediator.Extensions;
+using FS.Mediator.Features.HealthReporting.Core;
 using FS.Mediator.Features.NotificationHandling.Core;
 using FS.Mediator.Features.RequestHandling.Core;
 using FS.Mediator.Features.StreamHandling.Core;
+using FS.Mediator.Features.Telemetry;
+using Microsoft.Extensions.DependencyInjection;
 
 [assembly: AssemblyFixture(typeof(FS.Mediator.Tests.Infrastructure.AssemblyWarmUp))]
 
@@ -53,6 +58,51 @@ public sealed class AssemblyWarmUp : IAsyncLifetime
 
         // The first exception thrown and caught across async/iterator frames pays a one-off cost (stack trace
         // capture, exception dispatch); warm the failure paths too.
+        try { await host.Mediator.SendAsync(new WarmUpFailingRequest(), CancellationToken.None); }
+        catch (InvalidOperationException) { }
+
+        try { await foreach (var _ in host.Mediator.CreateStream(new WarmUpFailingStream(), CancellationToken.None)) { } }
+        catch (Exception) { }
+
+        try { await foreach (var _ in host.Mediator.CreateStream(new WarmUpFailingIntStream(), CancellationToken.None)) { } }
+        catch (Exception) { }
+
+        await WarmUpTelemetryAsync(host);
+        host.Services.GetRequiredService<IMediatorHealthReporter>().GetReport();
+    }
+
+    /// <summary>
+    /// Runs the instrumented dispatch paths (spans, metrics) once. They are only taken while something listens, so a
+    /// listener that samples the warm-up spans alone is attached for the duration.
+    /// </summary>
+    private static async Task WarmUpTelemetryAsync(TestHarness host)
+    {
+        using var activities = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == MediatorTelemetry.ActivitySourceName,
+            Sample = (ref ActivityCreationOptions<ActivityContext> options) => options.Name.Contains("WarmUp")
+                ? ActivitySamplingResult.AllDataAndRecorded
+                : ActivitySamplingResult.None
+        };
+        ActivitySource.AddActivityListener(activities);
+        using var meters = new MeterListener
+        {
+            InstrumentPublished = (instrument, listener) =>
+            {
+                if (instrument.Meter.Name == MediatorTelemetry.MeterName) listener.EnableMeasurementEvents(instrument);
+            }
+        };
+        meters.SetMeasurementEventCallback<double>((_, _, _, _) => { });
+        meters.SetMeasurementEventCallback<long>((_, _, _, _) => { });
+        meters.Start();
+
+        await host.Mediator.SendAsync(new WarmUpRequest(), CancellationToken.None);
+        await host.Mediator.SendAsync(new WarmUpIntRequest(), CancellationToken.None);
+        await host.Mediator.SendAsync(new WarmUpVoidRequest(), CancellationToken.None);
+        await foreach (var _ in host.Mediator.CreateStream(new WarmUpStream(), CancellationToken.None)) { }
+        await foreach (var _ in host.Mediator.CreateStream(new WarmUpIntStream(), CancellationToken.None)) { }
+        await host.Mediator.PublishAsync(new WarmUpNotification(), CancellationToken.None);
+
         try { await host.Mediator.SendAsync(new WarmUpFailingRequest(), CancellationToken.None); }
         catch (InvalidOperationException) { }
 
@@ -126,6 +176,19 @@ public sealed record WarmUpIntRequest : IRequest<int>;
 public sealed class WarmUpIntRequestHandler : IRequestHandler<WarmUpIntRequest, int>
 {
     public Task<int> HandleAsync(WarmUpIntRequest request, CancellationToken cancellationToken = default) => Task.FromResult(1);
+}
+
+public sealed record WarmUpFailingIntStream : IStreamRequest<int>;
+
+public sealed class WarmUpFailingIntStreamHandler : IStreamRequestHandler<WarmUpFailingIntStream, int>
+{
+    public async IAsyncEnumerable<int> HandleAsync(WarmUpFailingIntStream request,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        await Task.Yield();
+        yield return 1;
+        throw new InvalidOperationException("warm-up failure");
+    }
 }
 
 public sealed record WarmUpIntStream : IStreamRequest<int>;

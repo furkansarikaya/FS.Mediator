@@ -1,8 +1,10 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using FS.Mediator.Features.RequestHandling.Core;
 using FS.Mediator.Features.RequestHandling.Exceptions;
 using FS.Mediator.Features.StreamHandling.Core;
+using FS.Mediator.Features.Telemetry;
 using FS.Mediator.Internal;
 
 namespace FS.Mediator.Features.RequestHandling.Implementation.Dispatch;
@@ -19,8 +21,12 @@ internal abstract class StreamDispatcher<TResponse>
     /// Resolves the handler and stream behaviors and returns the outermost stream. Throws
     /// <see cref="HandlerNotFoundException"/> when there is no handler.
     /// </summary>
+    /// <remarks>
+    /// While anything listens to <see cref="MediatorTelemetry"/>, the returned stream runs inside a <c>stream</c> span
+    /// that ends when the stream completes, fails or is disposed early; durations use <paramref name="timeProvider"/>.
+    /// </remarks>
     public abstract IAsyncEnumerable<TResponse> CreateStream(IStreamRequest<TResponse> request, ServiceFactory serviceFactory,
-        ServiceFactoryCollection serviceFactoryCollection, CancellationToken cancellationToken);
+        ServiceFactoryCollection serviceFactoryCollection, TimeProvider timeProvider, CancellationToken cancellationToken);
 
     public static StreamDispatcher<TResponse> For(Type requestType)
         => Cache.TryGetValue(requestType, out var dispatcher)
@@ -34,6 +40,88 @@ internal sealed class StreamDispatcher<TRequest, TResponse> : StreamDispatcher<T
     where TRequest : IStreamRequest<TResponse>
 {
     public override IAsyncEnumerable<TResponse> CreateStream(IStreamRequest<TResponse> request, ServiceFactory serviceFactory,
+        ServiceFactoryCollection serviceFactoryCollection, TimeProvider timeProvider, CancellationToken cancellationToken)
+        => MediatorInstrumentation.IsStreamInstrumented
+            ? CreateInstrumentedStream(request, serviceFactory, serviceFactoryCollection, timeProvider, cancellationToken)
+            : CreatePipeline(request, serviceFactory, serviceFactoryCollection, cancellationToken);
+
+    /// <summary>
+    /// Enumerates the pipeline inside a span. Building the pipeline (handler resolution) happens inside the span too,
+    /// on the first <c>MoveNextAsync</c>, like the uninstrumented path called from the mediator's iterator.
+    /// </summary>
+    private static async IAsyncEnumerable<TResponse> CreateInstrumentedStream(IStreamRequest<TResponse> request,
+        ServiceFactory serviceFactory, ServiceFactoryCollection serviceFactoryCollection, TimeProvider timeProvider,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var activity = MediatorInstrumentation.StartActivity(TelemetryNames<TRequest>.StreamSpan, MediatorInstrumentation.Stream,
+            MediatorInstrumentation.RequestTypeTag, TelemetryNames<TRequest>.TypeName);
+        if (activity is { IsAllDataRequested: true })
+            activity.SetTag(MediatorInstrumentation.ResponseTypeTag, TelemetryNames<TResponse>.TypeName);
+        var startTimestamp = timeProvider.GetTimestamp();
+
+        // Until the stream ends on its own or fails, leaving means the consumer disposed it early.
+        var outcome = MediatorInstrumentation.Abandoned;
+        Exception? failure = null;
+        long itemCount = 0;
+        IAsyncEnumerator<TResponse>? enumerator = null;
+        try
+        {
+            while (true)
+            {
+                bool hasItem;
+                // Every MoveNextAsync of an async iterator starts from the consumer's execution context, so the span
+                // must be made current again for the pipeline (and spans it starts) to run under it.
+                if (activity is not null)
+                    Activity.Current = activity;
+                try
+                {
+                    enumerator ??= CreatePipeline(request, serviceFactory, serviceFactoryCollection, cancellationToken)
+                        .GetAsyncEnumerator();
+                    hasItem = await enumerator.MoveNextAsync();
+                }
+                catch (Exception ex)
+                {
+                    failure = ex;
+                    outcome = MediatorInstrumentation.Classify(ex, cancellationToken);
+                    throw;
+                }
+
+                if (!hasItem)
+                    break;
+
+                itemCount++;
+                if (MediatorInstrumentation.StreamItems.Enabled)
+                    MediatorInstrumentation.StreamItems.Add(1,
+                        new KeyValuePair<string, object?>(MediatorInstrumentation.RequestTypeTag, TelemetryNames<TRequest>.TypeName));
+                yield return enumerator.Current;
+            }
+
+            outcome = MediatorInstrumentation.Success;
+        }
+        finally
+        {
+            try
+            {
+                if (enumerator is not null)
+                    await enumerator.DisposeAsync();
+            }
+            catch (Exception ex) when (failure is null)
+            {
+                failure = ex;
+                outcome = MediatorInstrumentation.Classify(ex, cancellationToken);
+                throw;
+            }
+            finally
+            {
+                if (activity is { IsAllDataRequested: true })
+                    activity.SetTag(MediatorInstrumentation.ItemCountTag, itemCount);
+                MediatorInstrumentation.Complete(activity, MediatorInstrumentation.StreamDuration, timeProvider, startTimestamp,
+                    MediatorInstrumentation.RequestTypeTag, TelemetryNames<TRequest>.TypeName, outcome, failure);
+            }
+        }
+    }
+
+    private static IAsyncEnumerable<TResponse> CreatePipeline(IStreamRequest<TResponse> request, ServiceFactory serviceFactory,
         ServiceFactoryCollection serviceFactoryCollection, CancellationToken cancellationToken)
     {
         var handler = serviceFactory(typeof(IStreamRequestHandler<TRequest, TResponse>)) as IStreamRequestHandler<TRequest, TResponse>

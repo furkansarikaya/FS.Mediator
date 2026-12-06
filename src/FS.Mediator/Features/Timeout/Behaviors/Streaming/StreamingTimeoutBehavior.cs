@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using FS.Mediator.Features.StreamHandling.Core;
+using FS.Mediator.Features.Telemetry;
 using FS.Mediator.Features.Timeout.Exceptions;
 using FS.Mediator.Features.Timeout.Models.Options;
 using Microsoft.Extensions.Logging;
@@ -87,6 +88,7 @@ public class StreamingTimeoutBehavior<TRequest, TResponse>(
                 // Our timeout fired, not the caller's cancellation
                 timedOut = true;
                 _logger.LogWarning("Streaming request {RequestName} timed out after {Timeout}s", requestName, timeout.TotalSeconds);
+                MediatorInstrumentation.RecordTimeout(TelemetryNames<TRequest>.TypeName, MediatorInstrumentation.Stream);
             }
             finally
             {

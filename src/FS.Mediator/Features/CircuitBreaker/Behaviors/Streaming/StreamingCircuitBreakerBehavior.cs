@@ -4,7 +4,9 @@ using System.Threading.Channels;
 using FS.Mediator.Features.CircuitBreaker.Models.Enums;
 using FS.Mediator.Features.CircuitBreaker.Models.Options;
 using FS.Mediator.Features.CircuitBreaker.Models.Streaming;
+using FS.Mediator.Features.HealthReporting.Models;
 using FS.Mediator.Features.StreamHandling.Core;
+using FS.Mediator.Features.Telemetry;
 using FS.Mediator.Features.StreamHandling.Exceptions;
 using FS.Mediator.Features.StreamHandling.Models;
 using Microsoft.Extensions.Logging;
@@ -29,7 +31,9 @@ public class StreamingCircuitBreakerBehavior<TRequest, TResponse> : IStreamPipel
     private readonly TimeProvider _timeProvider;
     
     // Static state shared across all instances for this request type
-    private static readonly ConcurrentDictionary<Type, StreamingCircuitBreakerState> CircuitStates = new();
+    // (registered so health reporting can read every circuit)
+    private static readonly ConcurrentDictionary<Type, StreamingCircuitBreakerState> CircuitStates =
+        CircuitBreakerRegistry.Track<StreamingCircuitBreakerState>(CircuitBreakerKind.Stream, static state => state.GetSnapshot());
 
     /// <summary>
     /// Initializes a new instance of the <see cref="StreamingCircuitBreakerBehavior{TRequest, TResponse}"/> class.
@@ -59,11 +63,15 @@ public class StreamingCircuitBreakerBehavior<TRequest, TResponse> : IStreamPipel
         var requestName = requestType.Name;
         
         // Get or create circuit breaker state for this request type
-        var circuitState = CircuitStates.GetOrAdd(requestType, _ => new StreamingCircuitBreakerState(_options, _timeProvider));
+        var circuitState = CircuitStates.GetOrAdd(requestType, _ => new StreamingCircuitBreakerState(_options, _timeProvider)
+        {
+            TelemetryRequestType = TelemetryNames<TRequest>.TypeName
+        });
 
         // Check circuit breaker state before starting stream
         if (!circuitState.ShouldAllowStream())
         {
+            MediatorInstrumentation.RecordRejection(TelemetryNames<TRequest>.TypeName, MediatorInstrumentation.Stream);
             _logger.LogWarning("Circuit breaker is open for {RequestName}. Stream rejected to prevent cascade failure", requestName);
             throw new StreamingOperationException($"Circuit breaker is open for {requestName}", 0)
             {

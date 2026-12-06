@@ -1,5 +1,6 @@
 using FS.Mediator.Internal;
 using FS.Mediator.Features.RequestHandling.Core;
+using FS.Mediator.Features.Telemetry;
 using FS.Mediator.Features.Timeout.Exceptions;
 using FS.Mediator.Features.Timeout.Models.Options;
 using Microsoft.Extensions.Logging;
@@ -67,6 +68,7 @@ public class TimeoutBehavior<TRequest, TResponse>(
             // The caller's token was NOT cancelled, so this was our timeout that fired.
             // Wrap it in MediatorTimeoutException for targeted exception handling.
             _logger.LogWarning("Request {RequestName} timed out after {Timeout}s", requestName, timeout.TotalSeconds);
+            MediatorInstrumentation.RecordTimeout(TelemetryNames<TRequest>.TypeName, MediatorInstrumentation.Send);
             throw new MediatorTimeoutException(typeof(TRequest), timeout, ex);
         }
         // If cancellationToken.IsCancellationRequested is true, the OperationCanceledException

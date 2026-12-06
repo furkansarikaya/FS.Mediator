@@ -4,6 +4,7 @@ using FS.Mediator.Features.NotificationHandling.Publishers;
 using FS.Mediator.Features.RequestHandling.Core;
 using FS.Mediator.Features.RequestHandling.Implementation.Dispatch;
 using FS.Mediator.Features.StreamHandling.Core;
+using FS.Mediator.Features.Telemetry;
 using FS.Mediator.Internal;
 
 namespace FS.Mediator.Features.RequestHandling.Implementation;
@@ -28,6 +29,7 @@ public class Mediator : IMediator
     private readonly ServiceFactory _serviceFactory;
     private readonly ServiceFactoryCollection _serviceFactoryCollection;
     private readonly INotificationPublisher _notificationPublisher;
+    private readonly TimeProvider _timeProvider;
 
     /// <summary>
     /// Creates a mediator that publishes notifications with the default <see cref="ParallelNotificationPublisher"/>.
@@ -47,10 +49,25 @@ public class Mediator : IMediator
     /// <param name="notificationPublisher">Runs notification handlers; null selects <see cref="ParallelNotificationPublisher"/>.</param>
     public Mediator(ServiceFactory serviceFactory, ServiceFactoryCollection serviceFactoryCollection,
         INotificationPublisher? notificationPublisher)
+        : this(serviceFactory, serviceFactoryCollection, notificationPublisher, null)
+    {
+    }
+
+    /// <summary>
+    /// Creates a mediator that publishes notifications with <paramref name="notificationPublisher"/> and measures the
+    /// durations it reports through <see cref="MediatorTelemetry"/> with <paramref name="timeProvider"/>.
+    /// </summary>
+    /// <param name="serviceFactory">Resolves a single service; returns null when it is not registered.</param>
+    /// <param name="serviceFactoryCollection">Resolves every registration of a service.</param>
+    /// <param name="notificationPublisher">Runs notification handlers; null selects <see cref="ParallelNotificationPublisher"/>.</param>
+    /// <param name="timeProvider">Clock for telemetry durations; null (or not registered) selects <see cref="TimeProvider.System"/>.</param>
+    public Mediator(ServiceFactory serviceFactory, ServiceFactoryCollection serviceFactoryCollection,
+        INotificationPublisher? notificationPublisher, TimeProvider? timeProvider = null)
     {
         _serviceFactory = serviceFactory;
         _serviceFactoryCollection = serviceFactoryCollection;
         _notificationPublisher = notificationPublisher ?? ParallelNotificationPublisher.Instance;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     /// <inheritdoc />
@@ -60,7 +77,7 @@ public class Mediator : IMediator
             return Task.FromException<TResponse>(new ArgumentNullException(nameof(request)));
 
         return RequestDispatcher<TResponse>.For(request.GetType())
-            .SendAsync(request, _serviceFactory, _serviceFactoryCollection, cancellationToken);
+            .SendAsync(request, _serviceFactory, _serviceFactoryCollection, _timeProvider, cancellationToken);
     }
 
     /// <inheritdoc />
@@ -78,7 +95,7 @@ public class Mediator : IMediator
         ArgumentNullException.ThrowIfNull(request);
 
         var stream = StreamDispatcher<TResponse>.For(request.GetType())
-            .CreateStream(request, _serviceFactory, _serviceFactoryCollection, cancellationToken);
+            .CreateStream(request, _serviceFactory, _serviceFactoryCollection, _timeProvider, cancellationToken);
 
         await foreach (var item in stream)
         {
@@ -120,8 +137,42 @@ public class Mediator : IMediator
         where TNotification : INotification
     {
         var handlers = ServiceResolver.GetAll<INotificationHandler<TNotification>>(_serviceFactory, _serviceFactoryCollection);
+        if (MediatorInstrumentation.IsPublishInstrumented)
+            return PublishInstrumentedAsync(handlers, notification, cancellationToken);
+
         return handlers.Length == 0
             ? Task.CompletedTask
             : _notificationPublisher.PublishAsync(handlers, notification, cancellationToken);
+    }
+
+    private async Task PublishInstrumentedAsync<TNotification>(INotificationHandler<TNotification>[] handlers,
+        TNotification notification, CancellationToken cancellationToken)
+        where TNotification : INotification
+    {
+        var activity = MediatorInstrumentation.StartActivity(TelemetryNames<TNotification>.PublishSpan, MediatorInstrumentation.Publish,
+            MediatorInstrumentation.NotificationTypeTag, TelemetryNames<TNotification>.TypeName);
+        if (activity is { IsAllDataRequested: true })
+            activity.SetTag(MediatorInstrumentation.HandlerCountTag, handlers.Length);
+        var startTimestamp = _timeProvider.GetTimestamp();
+
+        var outcome = MediatorInstrumentation.Error;
+        Exception? failure = null;
+        try
+        {
+            if (handlers.Length > 0)
+                await _notificationPublisher.PublishAsync(handlers, notification, cancellationToken);
+            outcome = MediatorInstrumentation.Success;
+        }
+        catch (Exception ex)
+        {
+            failure = ex;
+            outcome = MediatorInstrumentation.Classify(ex, cancellationToken);
+            throw;
+        }
+        finally
+        {
+            MediatorInstrumentation.Complete(activity, MediatorInstrumentation.NotificationDuration, _timeProvider, startTimestamp,
+                MediatorInstrumentation.NotificationTypeTag, TelemetryNames<TNotification>.TypeName, outcome, failure);
+        }
     }
 }

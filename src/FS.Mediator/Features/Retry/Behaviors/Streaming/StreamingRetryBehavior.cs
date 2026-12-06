@@ -4,6 +4,7 @@ using FS.Mediator.Features.Retry.Models.Enums;
 using FS.Mediator.Features.Retry.Models.Options;
 using FS.Mediator.Features.StreamHandling.Core;
 using FS.Mediator.Features.StreamHandling.Exceptions;
+using FS.Mediator.Features.Telemetry;
 using Microsoft.Extensions.Logging;
 using FS.Mediator.Internal;
 
@@ -84,6 +85,7 @@ public class StreamingRetryBehavior<TRequest, TResponse> : IStreamPipelineBehavi
                     {
                         _logger.LogInformation("Retrying stream {RequestName} (attempt {Attempt}/{MaxAttempts})",
                             requestName, attemptNumber + 1, _options.MaxRetryAttempts + 1);
+                        MediatorInstrumentation.RecordRetry(TelemetryNames<TRequest>.TypeName, MediatorInstrumentation.Stream);
 
                         // Waiting is outside the try block: cancelling the wait ends the operation instead of
                         // being treated as another (retryable) stream failure.

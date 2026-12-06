@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using FS.Mediator.Features.RequestHandling.Core;
 using FS.Mediator.Features.RequestHandling.Exceptions;
 using FS.Mediator.Features.RequestHandling.Interceptors;
+using FS.Mediator.Features.Telemetry;
 using FS.Mediator.Internal;
 
 namespace FS.Mediator.Features.RequestHandling.Implementation.Dispatch;
@@ -16,8 +17,12 @@ internal abstract class RequestDispatcher<TResponse>
     // Keyed per TResponse as well as per request type: a request type may implement IRequest<T> for several T.
     private static readonly ConcurrentDictionary<Type, RequestDispatcher<TResponse>> Cache = new();
 
+    /// <summary>
+    /// Runs the pipeline; while anything listens to <see cref="MediatorTelemetry"/>, inside a <c>send</c> span with its
+    /// duration recorded (measured with <paramref name="timeProvider"/>).
+    /// </summary>
     public abstract Task<TResponse> SendAsync(IRequest<TResponse> request, ServiceFactory serviceFactory,
-        ServiceFactoryCollection serviceFactoryCollection, CancellationToken cancellationToken);
+        ServiceFactoryCollection serviceFactoryCollection, TimeProvider timeProvider, CancellationToken cancellationToken);
 
     public static RequestDispatcher<TResponse> For(Type requestType)
         => Cache.TryGetValue(requestType, out var dispatcher) ? dispatcher : Cache.GetOrAdd(requestType, Create(requestType));
@@ -43,7 +48,43 @@ internal abstract class RequestPipeline<TRequest, TResponse> : RequestDispatcher
     /// <summary>Resolves the handler, throwing <see cref="HandlerNotFoundException"/> when there is none.</summary>
     protected abstract Func<TRequest, CancellationToken, Task<TResponse>> ResolveHandler(ServiceFactory serviceFactory);
 
-    public sealed override async Task<TResponse> SendAsync(IRequest<TResponse> request, ServiceFactory serviceFactory,
+    public sealed override Task<TResponse> SendAsync(IRequest<TResponse> request, ServiceFactory serviceFactory,
+        ServiceFactoryCollection serviceFactoryCollection, TimeProvider timeProvider, CancellationToken cancellationToken)
+        => MediatorInstrumentation.IsRequestInstrumented
+            ? SendInstrumentedAsync(request, serviceFactory, serviceFactoryCollection, timeProvider, cancellationToken)
+            : SendCoreAsync(request, serviceFactory, serviceFactoryCollection, cancellationToken);
+
+    private async Task<TResponse> SendInstrumentedAsync(IRequest<TResponse> request, ServiceFactory serviceFactory,
+        ServiceFactoryCollection serviceFactoryCollection, TimeProvider timeProvider, CancellationToken cancellationToken)
+    {
+        var activity = MediatorInstrumentation.StartActivity(TelemetryNames<TRequest>.SendSpan, MediatorInstrumentation.Send,
+            MediatorInstrumentation.RequestTypeTag, TelemetryNames<TRequest>.TypeName);
+        if (activity is { IsAllDataRequested: true })
+            activity.SetTag(MediatorInstrumentation.ResponseTypeTag, TelemetryNames<TResponse>.TypeName);
+        var startTimestamp = timeProvider.GetTimestamp();
+
+        var outcome = MediatorInstrumentation.Error;
+        Exception? failure = null;
+        try
+        {
+            var response = await SendCoreAsync(request, serviceFactory, serviceFactoryCollection, cancellationToken);
+            outcome = MediatorInstrumentation.Success;
+            return response;
+        }
+        catch (Exception ex)
+        {
+            failure = ex;
+            outcome = MediatorInstrumentation.Classify(ex, cancellationToken);
+            throw;
+        }
+        finally
+        {
+            MediatorInstrumentation.Complete(activity, MediatorInstrumentation.RequestDuration, timeProvider, startTimestamp,
+                MediatorInstrumentation.RequestTypeTag, TelemetryNames<TRequest>.TypeName, outcome, failure);
+        }
+    }
+
+    private async Task<TResponse> SendCoreAsync(IRequest<TResponse> request, ServiceFactory serviceFactory,
         ServiceFactoryCollection serviceFactoryCollection, CancellationToken cancellationToken)
     {
         // The handler is resolved before anything runs, so a missing handler fails before interceptors have side effects.

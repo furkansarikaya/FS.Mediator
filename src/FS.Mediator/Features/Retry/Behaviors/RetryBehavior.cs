@@ -2,6 +2,7 @@ using FS.Mediator.Internal;
 using FS.Mediator.Features.RequestHandling.Core;
 using FS.Mediator.Features.Retry.Models.Enums;
 using FS.Mediator.Features.Retry.Models.Options;
+using FS.Mediator.Features.Telemetry;
 using Microsoft.Extensions.Logging;
 
 namespace FS.Mediator.Features.Retry.Behaviors;
@@ -58,6 +59,7 @@ public class RetryBehavior<TRequest, TResponse>(
                 {
                     _logger.LogInformation("Retrying request {RequestName} (attempt {Attempt}/{MaxAttempts})", 
                         requestName, attempt + 1, _options.MaxRetryAttempts + 1);
+                    MediatorInstrumentation.RecordRetry(TelemetryNames<TRequest>.TypeName, MediatorInstrumentation.Send);
                 }
 
                 // Execute the actual request handler

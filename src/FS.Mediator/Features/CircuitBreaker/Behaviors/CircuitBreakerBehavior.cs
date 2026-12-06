@@ -3,7 +3,9 @@ using System.Collections.Concurrent;
 using FS.Mediator.Features.CircuitBreaker.Exceptions;
 using FS.Mediator.Features.CircuitBreaker.Models.Enums;
 using FS.Mediator.Features.CircuitBreaker.Models.Options;
+using FS.Mediator.Features.HealthReporting.Models;
 using FS.Mediator.Features.RequestHandling.Core;
+using FS.Mediator.Features.Telemetry;
 using Microsoft.Extensions.Logging;
 
 namespace FS.Mediator.Features.CircuitBreaker.Behaviors;
@@ -31,8 +33,10 @@ public class CircuitBreakerBehavior<TRequest, TResponse>(
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     
     // Static concurrent dictionary to maintain circuit breaker state per request type
-    // This ensures that different request types have independent circuit breakers
-    private static readonly ConcurrentDictionary<Type, CircuitBreakerState> CircuitStates = new();
+    // This ensures that different request types have independent circuit breakers.
+    // Registered so health reporting can read every circuit.
+    private static readonly ConcurrentDictionary<Type, CircuitBreakerState> CircuitStates =
+        CircuitBreakerRegistry.Track<CircuitBreakerState>(CircuitBreakerKind.Request, static state => state.GetSnapshot());
 
     /// <inheritdoc />
     public async Task<TResponse> HandleAsync(TRequest request, RequestHandlerDelegate<TResponse> next, CancellationToken cancellationToken = default)
@@ -41,11 +45,15 @@ public class CircuitBreakerBehavior<TRequest, TResponse>(
         var requestName = requestType.Name;
         
         // Get or create circuit breaker state for this request type
-        var circuitState = CircuitStates.GetOrAdd(requestType, _ => new CircuitBreakerState(_options, _timeProvider));
+        var circuitState = CircuitStates.GetOrAdd(requestType, _ => new CircuitBreakerState(_options, _timeProvider)
+        {
+            TelemetryRequestType = TelemetryNames<TRequest>.TypeName
+        });
         
         // Check if the circuit breaker allows this request
         if (!circuitState.ShouldAllowRequest())
         {
+            MediatorInstrumentation.RecordRejection(TelemetryNames<TRequest>.TypeName, MediatorInstrumentation.Send);
             _logger.LogWarning("Circuit breaker is open for {RequestName}. Request rejected to prevent cascade failure", requestName);
             throw new CircuitBreakerOpenException(requestType);
         }

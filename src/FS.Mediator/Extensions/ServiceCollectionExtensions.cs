@@ -10,6 +10,9 @@ using FS.Mediator.Features.HealthChecking.Behaviors.Streaming.Diagnostics;
 using FS.Mediator.Features.HealthChecking.Models.Enums;
 using FS.Mediator.Features.HealthChecking.Models.Options;
 using FS.Mediator.Features.HealthChecking.Services;
+using FS.Mediator.Features.HealthReporting.Core;
+using FS.Mediator.Features.HealthReporting.Models.Options;
+using FS.Mediator.Features.HealthReporting.Services;
 using FS.Mediator.Features.Logging.Behaviors;
 using FS.Mediator.Features.Logging.Behaviors.Streaming;
 using FS.Mediator.Features.Logging.Models.Options;
@@ -78,6 +81,9 @@ public static class ServiceCollectionExtensions
             serviceType => provider.GetServices(serviceType)!);
         // Parallel publishing is the default; AddNotificationPublisher replaces it, before or after this call.
         services.TryAddSingleton<INotificationPublisher, ParallelNotificationPublisher>();
+        // Circuit breaker health with the default policy; AddMediatorHealthReporting replaces the policy, before or after.
+        services.TryAddSingleton(new MediatorHealthOptions());
+        services.TryAddSingleton<IMediatorHealthReporter, MediatorHealthReporter>();
 
         // Register handlers, interceptors, and cross-cutting concern implementations
         RegisterHandlers(services, assemblies);
@@ -86,6 +92,28 @@ public static class ServiceCollectionExtensions
         RegisterExceptionHandlers(services, assemblies);
         RegisterProcessors(services, assemblies);
 
+        return services;
+    }
+
+    /// <summary>
+    /// Registers <see cref="IMediatorHealthReporter"/> (already registered by <see cref="AddFSMediator"/> with the
+    /// default policy) and sets its status policy. Can be called before or after <see cref="AddFSMediator"/>; the last
+    /// call wins.
+    /// </summary>
+    /// <param name="services">The service collection to add the reporter to.</param>
+    /// <param name="configureOptions">Optional policy: the status of open and half-open circuits (defaults: unhealthy and
+    /// degraded) and which circuits to report.</param>
+    /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The configured options contain an invalid value.</exception>
+    public static IServiceCollection AddMediatorHealthReporting(this IServiceCollection services,
+        Action<MediatorHealthOptions>? configureOptions = null)
+    {
+        var options = new MediatorHealthOptions();
+        configureOptions?.Invoke(options);
+        options.Validate();
+
+        services.Replace(ServiceDescriptor.Singleton(options));
+        services.TryAddSingleton<IMediatorHealthReporter, MediatorHealthReporter>();
         return services;
     }
 
