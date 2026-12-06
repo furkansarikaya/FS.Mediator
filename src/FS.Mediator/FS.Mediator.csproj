@@ -43,6 +43,23 @@
             • CreateStream(object) now works for any IStreamRequest&lt;T&gt; (it previously required T to be object)
               and runs registered streaming pipeline behaviors.
 
+            • Typed IRequestInterceptor/IResponseInterceptor were never invoked; global interceptors received IRequest&lt;T&gt; instead of the concrete request type.
+            • Behaviors and handlers that implement their interface explicitly are no longer skipped.
+            • A missing handler now throws HandlerNotFoundException (was the container's InvalidOperationException).
+            • AddFSMediator: open generic classes are skipped during scanning (they broke BuildServiceProvider) and
+              calling it twice no longer registers notification handlers, validators, processors and interceptors twice.
+            • Circuit breakers (request and streaming): the request that moves the circuit to half-open counts as a trial,
+              and ignored failures release their trial slot instead of keeping the circuit half-open forever.
+            • Streaming retry fails with StreamingOperationException when MaxTotalRetryTime is exceeded (it used to end the stream silently).
+            • Streaming timeout no longer hangs when the caller's token is already cancelled.
+            • Backpressure, resource management and health check streams stop their producer when the consumer stops early;
+              the Buffer strategy no longer delivers items it reported as dropped.
+            • Health checks honour HealthCheckBehaviorOptions thresholds (presets were ignored) and no longer report LowThroughput for fast streams.
+
+            New:
+            • Behaviors accept an optional TimeProvider (defaults to TimeProvider.System) for deterministic testing.
+            • IGarbageCollector / SystemGarbageCollector abstraction used by resource management and health checks.
+
             Previous Features (10.0.2 - Cross-Cutting Concerns):
             • Request Validation: IValidator&lt;T&gt; interface with severity levels, structured errors, and streaming support
             • Centralized Exception Handling: IExceptionHandler&lt;TRequest, TResponse, TException&gt; with recovery responses

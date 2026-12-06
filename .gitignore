@@ -397,3 +397,5 @@ package-contents/
 # Release notes and changelog drafts - work-in-progress documentation
 RELEASE-NOTES-DRAFT.md
 CHANGELOG-DRAFT.md
+# Claude Code local state (settings, agent worktrees)
+.claude/

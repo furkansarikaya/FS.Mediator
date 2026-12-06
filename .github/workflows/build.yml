@@ -29,8 +29,14 @@ jobs:
       - name: Build
         run: dotnet build --configuration Release --no-restore
 
-      - name: Test
-        run: dotnet test --configuration Release --no-build
+      - name: Test (with coverage)
+        run: >-
+          dotnet test --configuration Release --no-build --
+          --coverage --coverage-output-format cobertura --coverage-output coverage.cobertura.xml
+          --coverage-settings ${{ github.workspace }}/tests/coverage.runsettings
+
+      - name: Enforce coverage (line >= 90%, branch >= 90%)
+        run: python3 tests/coverage_report.py TestResults/coverage.cobertura.xml --files --min-line 90 --min-branch 90
 
       - name: Check for vulnerable packages
         run: dotnet list package --vulnerable --include-transitive 2>&1 | tee vuln.txt && ! grep -q "has the following vulnerable packages" vuln.txt
