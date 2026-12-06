@@ -42,24 +42,29 @@ PRs ≥ 90% of changed coverable lines covered (patch coverage, which lists unco
 
 ## Architecture
 
-**Dispatch (`Features/RequestHandling/Implementation/Mediator.cs`).** Everything is resolved at runtime by
-closing open generic types (`IRequestHandler<,>.MakeGenericType(requestType, responseType)`) and invoking
-methods via reflection. All such calls must go through `MethodInfo.InvokeUnwrapped` (`Internal/ReflectionInvoker.cs`,
-uses `BindingFlags.DoNotWrapExceptions`); a plain `Invoke` wraps synchronous throws in
-`TargetInvocationException`, which breaks retry/circuit-breaker predicates and `IExceptionHandler` matching.
+**Dispatch (`Features/RequestHandling/Implementation/Mediator.cs` + `Implementation/Dispatch/`).** Each request,
+stream and notification type gets a strongly typed dispatcher, built once via `MakeGenericType` and cached in a
+static `ConcurrentDictionary`; after that the call path is plain generic code (no `MethodInfo.Invoke`, so exceptions
+are never wrapped in `TargetInvocationException`). Keep it that way: no reflection on the per-call path. Service lists
+are requested as `IEnumerable<T>` through `ServiceFactory` (DI's `GetServices(Type)` would call `MakeGenericType`
+per call), falling back to `ServiceFactoryCollection`.
 
 `SendAsync` order: request interceptors (typed `IRequestInterceptor<,>` then global) → pipeline behaviors →
 handler → response interceptors. Behaviors are resolved as `IPipelineBehavior<TRequest,TResponse>` /
 `IStreamPipelineBehavior<,>` and wrapped in reverse, so **the first registered behavior is the outermost**.
-`PublishAsync` runs all notification handlers concurrently (`Task.WhenAll`). `CreateStream(object)` finds `T`
-from the request's `IStreamRequest<T>` and routes through the typed `CreateStream<T>`.
+Void requests (`IRequest`, which derives from `IRequest<Unit>`) are sent with `SendAsync<TRequest>(TRequest)` and run
+the same pipeline as `<TRequest, Unit>`; their handler is `IRequestHandler<TRequest>` (falling back to
+`IRequestHandler<TRequest, Unit>`). `PublishAsync` delegates to `INotificationPublisher` (default parallel
+`Task.WhenAll`; sequential variants via `AddNotificationPublisher`). `CreateStream(object)` finds `T` from the
+request's `IStreamRequest<T>` and routes through the typed `CreateStream<T>`.
 
 **Registration (`Extensions/ServiceCollectionExtensions.cs`).** `AddFSMediator(assemblies)` registers `IMediator`
 (scoped) and scans assemblies for handlers, interceptors, validators, exception handlers and processors (all
-scoped). Only `IRequestHandler<TRequest,TResponse>` is scanned — `IRequest<Unit>` + `IRequestHandler<T, Unit>`
-is the no-result form. Each `AddXxxBehavior` registers the behavior as an open generic plus its options object
+scoped), including `IRequestHandler<TRequest>` for void requests. Each `AddXxxBehavior` registers the behavior as an open generic plus its options object
 as a singleton; preset overloads (`RetryPreset`, `TimeoutPreset`, …) are switch expressions over the same
 `Action<TOptions>` overload. Behaviors are not added by `AddFSMediator`; callers opt in, and order matters.
+Options are validated by an internal `Validate()` (throws `ArgumentOutOfRangeException` naming the option) both in
+`AddXxxBehavior` after the configure lambda and in the behavior constructor; add rules there for new options.
 
 **Feature layout.** Each folder under `Features/` is one concern with `Behaviors/` (request) and
 `Behaviors/Streaming/` (stream variant), plus `Models/{Options,Enums}` and `Exceptions/`. Request and streaming
@@ -67,7 +72,8 @@ variants are separate implementations, not shared code — a fix in one usually 
 
 **Process-wide state.** `CircuitBreakerBehavior` and `StreamingCircuitBreakerBehavior` keep circuit state in a
 static dictionary keyed by request type (behaviors are transient). State therefore survives across DI containers;
-tests must use a distinct request type per circuit-breaker scenario.
+tests must use a distinct request type per circuit-breaker scenario. The sampling window keeps a running failure
+count; never re-scan the window per call (it was O(window) under the lock).
 
 **Time and GC are injected.** Behaviors take an optional trailing `TimeProvider? timeProvider = null`
 (default `TimeProvider.System`) and, where they read memory, `IGarbageCollector? garbageCollector = null`
@@ -93,6 +99,9 @@ Infrastructure (`Infrastructure/`):
   time" should inject `TimeProvider` and use `Task.Delay(d, time, ct)`.
 - `FakeGarbageCollector` scripts memory (`TotalMemory`, `MemoryAfterCollect`, `OnMemoryRead`) and records collects.
 - `CallLog` (singleton) records execution order for pipeline-ordering assertions.
+- `TestTimeProvider.WaitUntilAsync` polls with `Task.Yield`; when the awaited state is reached by thread-pool work
+  (e.g. `Task.Run`), the poller competes with it for pool threads and the test turns slow and variable. Prefer a
+  signal (a `TaskCompletionSource` completed by the code under test, like `GatedSelector.WhenStarted`).
 - `AssemblyWarmUp` (assembly fixture) pushes success and failure paths, with `string` and `int` responses, through every
   behavior once before tests start, so JIT/type-loading cost is not charged to whichever test runs first. If a new
   feature makes its first test noticeably slower than the rest, warm it here.
