@@ -39,6 +39,10 @@
               (StreamingTimeoutOptions, StreamingResourceManagementOptions, StreamingExceptionHandlingOptions), derived
               from the request options. Registering both variants no longer makes the last registration win for both.
               Configure lambdas compile unchanged; only code that constructs these behaviors directly must pass the new type.
+            • Behavior options are validated at registration and in behavior constructors; invalid values throw
+              ArgumentOutOfRangeException (ArgumentNullException for null predicates) instead of misbehaving at runtime.
+            • IRequest now derives from IRequest&lt;Unit&gt;; IMediator gained SendAsync&lt;TRequest&gt;(TRequest) for void requests.
+            • A stream cancelled by its caller is no longer counted as a circuit breaker failure.
 
             Bug Fixes:
             • Exceptions thrown synchronously by handlers, behaviors and interceptors are no longer wrapped in
@@ -61,16 +65,27 @@
             • Health checks detect stalls with a timer while the stream is open (previously only when a new item arrived).
             • Streaming retry, timeout, performance, exception handling, logging and circuit breaker behaviors stop their background
               producer when the consumer stops early, and no longer leak the half-open trial slot for an already cancelled token.
-              A stream cancelled by its caller is no longer counted as a circuit breaker failure.
             • Backpressure: buffer level counts only items actually buffered (items dropped or skipped by sampling no longer keep
               backpressure active; Block with a LowWaterMark of 0 or 1 no longer waits for its 30 s safety limit). Invalid options
               (MaxBufferSize &lt; 1, SampleRate &lt; 1, negative or NaN watermarks) throw ArgumentOutOfRangeException at registration.
               The ItemsSampled metric now counts kept items; skipped items are reported as ItemsSkippedBySampling.
             • ResourceManagementOptions.EnableDisposableResourceTracking and MaxTrackedDisposableResources are obsolete: they never had an effect.
+            • Circuit breakers re-scanned the whole sampling window under a lock on every call (O(window)); the decision is now O(1).
+            • IRequest / IRequestHandler&lt;TRequest&gt; existed but could not be sent, scanned or invoked; they now work end to end.
 
             New:
+            • Reflection-free dispatch: handlers and pipelines are resolved once per type and cached
+              (SendAsync ~1.5 µs / 1.5 KB → ~0.13 µs / 144 B for a trivial request).
+            • Void requests: IRequest + IRequestHandler&lt;TRequest&gt;, sent with SendAsync&lt;TRequest&gt;, through the full pipeline.
+            • Notification publish strategies: INotificationPublisher, AddNotificationPublisher(Parallel | Sequential |
+              SequentialContinueOnException) or a custom publisher.
+            • OpenTelemetry-compatible tracing and metrics via ActivitySource/Meter "FS.Mediator" (no package dependency).
+            • IMediatorHealthReporter: circuit breaker health snapshot for readiness probes (AddMediatorHealthReporting).
+            • Stream operators: BatchByCountOrTime, SelectParallel, RateLimit.
+            • StreamingRetryStrategy.ResumeFromLastPosition skips items already delivered when a stream is retried.
             • Behaviors accept an optional TimeProvider (defaults to TimeProvider.System) for deterministic testing.
             • IGarbageCollector / SystemGarbageCollector abstraction used by resource management and health checks.
+            • The package has no dependencies (Source Link and analyzers come from the SDK).
 
             Previous Features (10.0.2 - Cross-Cutting Concerns):
             • Request Validation: IValidator&lt;T&gt; interface with severity levels, structured errors, and streaming support

@@ -105,8 +105,15 @@ Handle requests, responses, and notifications with clean separation of concerns:
 // Request with response
 public record CreateOrderCommand(string CustomerName, decimal Amount) : IRequest<Order>;
 
-// Request without response
-public record LogUserActivityCommand(int UserId, string Action) : IRequest<Unit>;
+// Request without response (MediatR-style void request)
+public record LogUserActivityCommand(int UserId, string Action) : IRequest;
+
+public class LogUserActivityHandler : IRequestHandler<LogUserActivityCommand>
+{
+    public Task HandleAsync(LogUserActivityCommand request, CancellationToken cancellationToken = default) => /* ... */;
+}
+
+await mediator.SendAsync(new LogUserActivityCommand(42, "login")); // runs the full pipeline as <TRequest, Unit>
 
 // Notification (multiple handlers)
 public record OrderCreatedNotification(Order Order) : INotification;
@@ -299,6 +306,48 @@ builder.Services
     .AddRequestPreProcessorBehavior()     // Auto-discovers all IRequestPreProcessor<T> implementations
     .AddRequestPostProcessorBehavior();   // Auto-discovers all IRequestPostProcessor<T, TResponse> implementations
 ```
+
+### 9. Notification Publishing Strategies
+
+`PublishAsync` runs handlers in parallel by default. Choose another strategy, or plug in your own `INotificationPublisher`:
+
+```csharp
+builder.Services.AddFSMediator()
+    .AddNotificationPublisher(NotificationPublishStrategy.Sequential);               // registration order, stop at first failure
+// .AddNotificationPublisher(NotificationPublishStrategy.SequentialContinueOnException) // run all, then AggregateException
+// .AddNotificationPublisher<MyOutboxPublisher>();                                     // custom INotificationPublisher
+```
+
+### 10. Stream Processing Operators
+
+Dependency-free operators for data and ML-style pipelines (`FS.Mediator.Features.StreamProcessing.Operators`). They work on
+any `IAsyncEnumerable<T>` and combine with the BCL's `System.Linq.AsyncEnumerable`. Time-based operators take an
+optional `TimeProvider`, so they are testable with a fake clock.
+
+```csharp
+await foreach (var scores in mediator.CreateStream(new GetDocumentsQuery())
+    .RateLimit(maxItems: 100, window: TimeSpan.FromSeconds(1))                        // at most 100 items per second
+    .SelectParallel((doc, ct) => model.ScoreAsync(doc, ct), maxDegreeOfParallelism: 8) // bounded, source order kept
+    .BatchByCountOrTime(maxSize: 500, maxWait: TimeSpan.FromSeconds(2)))               // 500 items or 2 s, whichever first
+{
+    await store.SaveAsync(scores);
+}
+```
+
+### 11. Observability (OpenTelemetry) and Health
+
+Traces and metrics are published through `System.Diagnostics` (no OpenTelemetry package needed) and a circuit breaker
+health report is available for readiness probes:
+
+```csharp
+builder.Services.AddOpenTelemetry()
+    .WithTracing(t => t.AddSource(MediatorTelemetry.ActivitySourceName))  // spans: send/stream/publish {Type}
+    .WithMetrics(m => m.AddMeter(MediatorTelemetry.MeterName));           // durations, retries, circuit transitions, ...
+
+var report = app.Services.GetRequiredService<IMediatorHealthReporter>().GetReport(); // Healthy / Degraded / Unhealthy
+```
+
+See [Tracing and metrics](docs/monitoring/metrics.md) and [Health reporting](docs/monitoring/health-checks.md).
 
 ## 📋 Comprehensive Examples
 
@@ -690,33 +739,17 @@ RetryPreset.HttpApi        // HTTP/network operations
 
 ## 📊 Performance Characteristics
 
-FS.Mediator is designed for high-performance scenarios:
+Dispatch is resolved once per request type and cached; after that a call involves no reflection.
+Measured with a trivial handler (Release, Apple M-series, `Stopwatch` over 1M calls, best of 5):
 
-| Feature | Performance Impact | Memory Usage | Best For |
-|---------|-------------------|--------------|----------|
-| Basic Mediator | < 1μs overhead | Minimal | All scenarios |
-| Streaming | ~2-5μs per item | O(1) constant | Large datasets |
-| Retry Behavior | Varies by strategy | Minimal | Unreliable services |
-| Circuit Breaker | < 1μs when closed | ~1KB per type | External dependencies |
-| Backpressure | Adaptive | Configurable | High-throughput streams |
+| Operation | Time | Allocated |
+|---|---|---|
+| `SendAsync`, no behaviors | ~130 ns | 144 B |
+| `PublishAsync`, 2 handlers | ~85 ns | 112 B |
+| `SendAsync` with retry + timeout + circuit breaker | ~0.8 µs | ~1.1 KB |
 
-### Benchmarks
-
-Real-world performance metrics on a standard development machine:
-
-```
-// Basic request/response
-BenchmarkDotNet results:
-|     Method |      Mean |   Error |  StdDev |
-|----------- |----------:|--------:|--------:|
-| SimpleRequest | 1.2 μs | 0.02 μs | 0.02 μs |
-
-// Streaming throughput  
-Items processed: 1,000,000
-Total time: 2.3 seconds
-Throughput: 434,782 items/second
-Memory usage: 45 MB (constant)
-```
+Telemetry costs nothing measurable until a listener is attached (see [metrics](docs/monitoring/metrics.md)).
+Circuit breakers decide in O(1) per call; their memory grows with the number of calls inside `SamplingDuration`.
 
 ## 🚧 Troubleshooting
 
@@ -809,11 +842,12 @@ dotnet test
 
 ## 🗺️ Roadmap
 
-- [ ] **Performance Improvements**: Zero-allocation streaming paths
-- [ ] **Additional Patterns**: Saga pattern support for complex workflows
-- [ ] **Observability**: OpenTelemetry integration
-- [ ] **Cloud Native**: Kubernetes health checks integration
-- [ ] **AI/ML**: Streaming ML pipeline support
+- [x] **Performance Improvements**: reflection-free cached dispatch (11.0)
+- [x] **Observability**: OpenTelemetry-compatible tracing and metrics without dependencies (11.0)
+- [x] **Cloud Native**: circuit breaker health reporting for Kubernetes readiness probes (11.0)
+- [x] **Streaming pipelines**: batching, bounded parallel transform, rate limiting operators (11.0)
+- [ ] **Additional Patterns**: Saga pattern support (needs durable state, under design)
+- [ ] **Native AOT**: source-generated dispatch
 
 ## 🌟 Star History
 

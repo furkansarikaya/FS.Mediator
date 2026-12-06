@@ -29,7 +29,23 @@ Since 9.0 the major version of FS.Mediator matches the .NET version it targets.
    `Microsoft.Extensions.Logging.Abstractions` are part of the .NET 11 shared framework, so FS.Mediator no longer
    brings them in as package dependencies. If your own project references these packages explicitly, the .NET 11 SDK
    reports NU1510 and you can remove those references.
-4. **No API changes**: handler, behavior and configuration APIs are unchanged from 10.x.
+4. **Breaking changes** (most applications need no code change):
+   - Behavior options are validated at registration: invalid values (negative retry counts or delays, a failure
+     threshold outside 0–100, a zero sampling window, …) now throw `ArgumentOutOfRangeException` from `AddXxxBehavior`
+     instead of misbehaving at runtime.
+   - Streaming timeout, resource management and exception handling behaviors have their own options types
+     (`StreamingTimeoutOptions`, …). Configure lambdas compile unchanged; only code that constructs these behaviors
+     directly must pass the new type.
+   - `IRequest` now derives from `IRequest<Unit>` and is sent with `SendAsync<TRequest>(TRequest)`; `IMediator` gained
+     that method, so hand-written `IMediator` implementations or fakes must add it.
+   - A missing handler throws `HandlerNotFoundException`; handler exceptions are no longer wrapped in
+     `TargetInvocationException`.
+   - A stream cancelled by its caller no longer counts as a circuit breaker failure.
+   - `PublishAsync` behavior is unchanged (parallel), but now goes through `INotificationPublisher`.
+5. **New in 11.0**: void requests (`IRequest` + `IRequestHandler<TRequest>`), notification publish strategies,
+   stream operators (`BatchByCountOrTime`, `SelectParallel`, `RateLimit`), OpenTelemetry tracing/metrics
+   ([docs](../monitoring/metrics.md)), `IMediatorHealthReporter` ([docs](../monitoring/health-checks.md)) and
+   `StreamingRetryStrategy.ResumeFromLastPosition`. See the package release notes for the full list of fixes.
 
 ### Version 3.x and earlier
 

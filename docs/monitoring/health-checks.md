@@ -1,134 +1,94 @@
-# FS.Mediator Health Checks
+# Health Reporting
 
-```mermaid
-flowchart TD
-    A[Health Check Service] --> B{Check Type}
-    B -->|Liveness| C[Basic Availability]
-    B -->|Readiness| D[Dependencies]
-    B -->|Custom| E[Specific Components]
-    C --> F[Return Status]
-    D --> F
-    E --> F
-```
+FS.Mediator has two health features:
 
-## Built-in Health Checks
+1. **`IMediatorHealthReporter`**: a snapshot of every circuit breaker circuit, for readiness probes and dashboards.
+2. **Streaming health check behavior** (`AddStreamingHealthCheckBehavior`): watches individual streams for stalls,
+   low throughput, memory growth and error rate. See [Resource management](../resilience/resource-management.md)
+   and the presets in the README.
 
-### 1. Mediator Core Health
+This page covers the first.
+
+## IMediatorHealthReporter
+
+`AddFSMediator` registers it; no extra call is needed.
+
 ```csharp
-services.AddHealthChecks()
-    .AddFSMediatorCore() // Checks mediator infrastructure
-    .AddFSMediatorHandlers() // Verifies handler registration
-```
+using FS.Mediator.Features.HealthReporting.Core;
 
-### 2. Streaming Health
-```csharp
-services.AddHealthChecks()
-    .AddFSMediatorStreaming(maxBackpressureThreshold: 5000)
-```
+var report = serviceProvider.GetRequiredService<IMediatorHealthReporter>().GetReport();
 
-## Custom Health Checks
-
-### Example: Database-Backed Handler
-```csharp
-public class DatabaseHealthCheck : IHealthCheck
+Console.WriteLine(report.Status);                 // Healthy, Degraded or Unhealthy
+foreach (var circuit in report.Circuits)
 {
-    public async Task<HealthCheckResult> CheckHealthAsync(
-        HealthCheckContext context, 
-        CancellationToken ct)
-    {
-        var isHealthy = await CheckDatabaseConnectionAsync();
-        return isHealthy 
-            ? HealthCheckResult.Healthy()
-            : HealthCheckResult.Unhealthy("Database connection failed");
-    }
+    // RequestType, Kind (Request/Stream), State, FailureCount, TotalCount, LastStateChange, OpenUntil
+    Console.WriteLine($"{circuit.Kind} {circuit.RequestType.Name}: {circuit.State}");
 }
-
-// Registration
-services.AddHealthChecks()
-    .AddCheck<DatabaseHealthCheck>("database");
 ```
 
-## Configuration
+The overall status is the worst status of the reported circuits:
 
-### Endpoint Setup
+| Circuit state | Default status | Option |
+|---|---|---|
+| Closed | Healthy | — |
+| Half-open | Degraded | `HalfOpenCircuitStatus` |
+| Open | Unhealthy | `OpenCircuitStatus` |
+
+An open circuit whose break duration has elapsed is reported as half-open: the next call will be the trial call. A pod
+taken out of rotation therefore does not stay unhealthy only because no traffic reaches it.
+
+Circuit state is process-wide (kept per request type), so the report covers every circuit created in the process;
+a circuit appears after its behavior handled a first call.
+
+### Changing the policy
+
 ```csharp
-app.UseEndpoints(endpoints =>
+services.AddMediatorHealthReporting(o =>
 {
-    endpoints.MapHealthChecks("/health", new HealthCheckOptions
-    {
-        ResponseWriter = async (context, report) =>
-        {
-            context.Response.ContentType = "application/json";
-            await context.Response.WriteAsync(
-                JsonSerializer.Serialize(new
-                {
-                    status = report.Status,
-                    components = report.Entries
-                }));
-        }
-    });
+    o.OpenCircuitStatus = MediatorHealthStatus.Degraded;                  // an open circuit only degrades
+    o.CircuitFilter = c => c.RequestType.Namespace!.StartsWith("Orders"); // report these circuits only
 });
 ```
 
-### Threshold Configuration
-```json
+`AddMediatorHealthReporting` may be called before or after `AddFSMediator`; the last call wins.
+
+## Kubernetes readiness probe with ASP.NET Core
+
+FS.Mediator does not depend on ASP.NET Core. In a web application, adapt the reporter to
+`Microsoft.Extensions.Diagnostics.HealthChecks`:
+
+```csharp
+public sealed class MediatorHealthCheck(IMediatorHealthReporter reporter) : IHealthCheck
 {
-  "HealthChecks": {
-    "EvaluationTimeInSeconds": 10,
-    "MaximumHistoryEntriesPerEndpoint": 50
-  }
+    public Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
+    {
+        var report = reporter.GetReport();
+        var data = report.Circuits.ToDictionary(c => $"{c.Kind}:{c.RequestType.Name}", c => (object)c.State.ToString());
+        return Task.FromResult(report.Status switch
+        {
+            MediatorHealthStatus.Healthy => HealthCheckResult.Healthy(data: data),
+            MediatorHealthStatus.Degraded => HealthCheckResult.Degraded(data: data),
+            _ => new HealthCheckResult(context.Registration.FailureStatus, data: data)
+        });
+    }
 }
+
+builder.Services.AddHealthChecks().AddCheck<MediatorHealthCheck>("mediator", tags: ["ready"]);
+app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = c => c.Tags.Contains("ready") });
 ```
 
-## Monitoring Integration
-
-1. **Dashboard Setup**:
-   - Connect to [Metrics Dashboard](../monitoring/metrics.md)
-   - Configure alerts from [Troubleshooting Guide](../monitoring/troubleshooting.md)
-
-2. **Kubernetes Probes**:
 ```yaml
-livenessProbe:
-  httpGet:
-    path: /health/live
-    port: 80
-  initialDelaySeconds: 30
-  periodSeconds: 60
-
 readinessProbe:
   httpGet:
     path: /health/ready
-    port: 80
-  initialDelaySeconds: 5
+    port: 8080
   periodSeconds: 10
 ```
 
-## Best Practices
-
-1. **Check Granularity**:
-   - Separate liveness vs readiness checks
-   - Group related dependencies
-
-2. **Performance**:
-   - Set reasonable timeouts
-   - Cache results where appropriate
-
-3. **Alerting**:
-   - Use [Metrics Integration](../monitoring/metrics.md)
-   - Configure [Logging](../monitoring/logging.md)
-
-## Troubleshooting
-
-1. **False Positives**:
-   - Verify check timeouts
-   - Check dependency configurations
-
-2. **Performance Issues**:
-   - Review [Performance Tips](../streaming/performance-tips.md)
-   - Adjust check frequency
+Use a **readiness** probe, not a liveness probe: an open circuit means a dependency is failing, and restarting the
+pod does not fix that.
 
 ## Next Steps
 
-- [Explore Metrics](../monitoring/metrics.md) for monitoring
-- [Review Logging](../monitoring/logging.md) configurations
-- [Check API Reference](../api-reference/configuration.md) for advanced options
+- [Tracing and metrics](metrics.md)
+- [Circuit breaker](../resilience/circuit-breaker.md)
