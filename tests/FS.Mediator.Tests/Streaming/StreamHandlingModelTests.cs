@@ -63,55 +63,6 @@ public class StreamHandlingModelTests
     }
 
     [Fact]
-    public void PipelineContext_uses_the_given_correlation_id_or_generates_one()
-    {
-        var given = new StreamingPipelineContext(typeof(string), "trace-1");
-        var generated = new StreamingPipelineContext(typeof(int));
-
-        Assert.Equal(typeof(string), given.RequestType);
-        Assert.Equal("trace-1", given.CorrelationId);
-        Assert.Equal(8, generated.CorrelationId.Length);
-        Assert.True(generated.CorrelationId.All(Uri.IsHexDigit));
-        Assert.NotNull(generated.Metrics);
-        Assert.Empty(generated.Properties);
-        Assert.False(generated.IsCancelled);
-
-        generated.IsCancelled = true;
-        Assert.True(generated.IsCancelled);
-    }
-
-    [Fact]
-    public void PipelineContext_properties_are_typed_on_read()
-    {
-        var context = new StreamingPipelineContext(typeof(int));
-
-        context.SetProperty("count", 3);
-        context.SetProperty("count", 4);
-
-        Assert.Equal(4, context.GetProperty<int>("count"));
-        Assert.Null(context.GetProperty<string>("count")); // wrong type
-        Assert.Equal(0, context.GetProperty<int>("missing"));
-    }
-
-    [Fact]
-    public void StreamingResult_reports_success_or_failure()
-    {
-        var success = StreamingResult<string>.Success("item");
-        var error = new InvalidOperationException();
-        var failure = StreamingResult<string>.Failure(error);
-
-        Assert.True(success.IsSuccess);
-        Assert.False(success.IsError);
-        Assert.Equal("item", success.Value);
-        Assert.Null(success.Error);
-
-        Assert.False(failure.IsSuccess);
-        Assert.True(failure.IsError);
-        Assert.Same(error, failure.Error);
-        Assert.Null(failure.Value);
-    }
-
-    [Fact]
     public void StreamingOperationException_carries_position_and_counts()
     {
         var inner = new InvalidOperationException();

@@ -207,7 +207,8 @@ public static class ServiceCollectionExtensions
                 options.ShouldRetryPredicate = ex => 
                     ex.GetType().Name.Contains("Timeout") ||
                     ex.GetType().Name.Contains("Connection") ||
-                    ex.GetType().Name.Contains("DeadLock") ||
+                    ex.GetType().Name.Contains("deadlock", StringComparison.OrdinalIgnoreCase) ||
+                    ex.Message.Contains("deadlock", StringComparison.OrdinalIgnoreCase) ||
                     ex.Message.Contains("timeout", StringComparison.OrdinalIgnoreCase);
             }),
             
@@ -219,6 +220,7 @@ public static class ServiceCollectionExtensions
                 options.MaxTotalRetryTime = TimeSpan.FromSeconds(45);
                 options.ShouldRetryPredicate = ex =>
                     ex is System.Net.Http.HttpRequestException ||
+                    ex is TimeoutException || // includes MediatorTimeoutException from the timeout behavior
                     ex is TaskCanceledException ||
                     ex is System.Net.Sockets.SocketException ||
                     (ex.Message.Contains("timeout", StringComparison.OrdinalIgnoreCase)) ||
@@ -679,6 +681,11 @@ public static class ServiceCollectionExtensions
     /// - Comprehensive visibility (logging and performance monitoring)
     /// - Fault tolerance (retry and circuit breaker)
     /// - Optimal performance (intelligent retry strategies and performance tracking)
+    ///
+    /// Registration order (outermost first): logging, circuit breaker, retry, performance. The retry runs inside the
+    /// circuit breaker, so it sees the handler's own exceptions (the circuit breaker reports failures as
+    /// <see cref="FS.Mediator.Features.StreamHandling.Exceptions.StreamingOperationException"/>, which the retry
+    /// predicate does not match), and the circuit breaker counts one result per stream after its retries.
     /// </summary>
     /// <param name="services">The service collection to add behaviors to.</param>
     /// <returns>The service collection for chaining.</returns>
@@ -689,14 +696,6 @@ public static class ServiceCollectionExtensions
             {
                 options.LogProgressEveryNItems = 1000;      // Log every 1000 items
                 options.LogProgressEveryNSeconds = 30;       // Log every 30 seconds
-                options.LogDetailedMetrics = true;           // Include performance metrics
-            })
-            .AddStreamingRetryBehavior(options =>
-            {
-                options.MaxRetryAttempts = 2;                // 3 total attempts (1 initial + 2 retries)
-                options.InitialDelay = TimeSpan.FromSeconds(2);
-                options.RetryStrategy = RetryStrategy.ExponentialBackoff;
-                options.MaxTotalRetryTime = TimeSpan.FromMinutes(5);
             })
             .AddStreamingCircuitBreakerBehavior(options =>
             {
@@ -704,6 +703,14 @@ public static class ServiceCollectionExtensions
                 options.MinimumThroughput = 3;               // Fewer samples needed
                 options.SamplingDuration = TimeSpan.FromMinutes(5);
                 options.DurationOfBreak = TimeSpan.FromMinutes(2);
+            })
+            // Inside the circuit breaker: the circuit breaker wraps failures, which would hide them from the retry
+            .AddStreamingRetryBehavior(options =>
+            {
+                options.MaxRetryAttempts = 2;                // 3 total attempts (1 initial + 2 retries)
+                options.InitialDelay = TimeSpan.FromSeconds(2);
+                options.RetryStrategy = RetryStrategy.ExponentialBackoff;
+                options.MaxTotalRetryTime = TimeSpan.FromMinutes(5);
             })
             .AddStreamingPerformanceBehavior(options =>
             {
@@ -992,7 +999,6 @@ public static class ServiceCollectionExtensions
                 options.HighWaterMarkThreshold = 0.6;
                 options.LowWaterMarkThreshold = 0.2;
                 options.PreferNewerItems = true; // Always keep latest data
-                options.MeasurementWindowSeconds = 10; // Quick response
                 options.CollectDetailedMetrics = true;
             }),
             
@@ -1004,7 +1010,6 @@ public static class ServiceCollectionExtensions
                 options.HighWaterMarkThreshold = 0.8;
                 options.LowWaterMarkThreshold = 0.4;
                 options.SampleRate = 10; // 10% sampling under pressure
-                options.EnableAdaptiveBackpressure = true;
                 options.CollectDetailedMetrics = true;
             }),
             
@@ -1038,6 +1043,11 @@ public static class ServiceCollectionExtensions
     /// 
     /// This package is recommended for production streaming systems where
     /// reliability, efficiency, and observability are all critical requirements.
+    ///
+    /// Registration order (outermost first): resource management, backpressure, health check, performance, circuit
+    /// breaker, retry, logging. As in <see cref="AddStreamingResiliencePackage"/>, the retry runs inside the circuit
+    /// breaker so that it sees the handler's own exceptions rather than the circuit breaker's
+    /// <see cref="FS.Mediator.Features.StreamHandling.Exceptions.StreamingOperationException"/>.
     /// </summary>
     /// <param name="services">The service collection to add behaviors to.</param>
     /// <param name="resourcePreset">Resource management preset (default: Balanced)</param>
@@ -1063,16 +1073,6 @@ public static class ServiceCollectionExtensions
                 options.TimeToFirstItemWarningMs = 3000;
                 options.MinimumThroughputItemsPerSecond = 50;
                 options.ThroughputCheckIntervalSeconds = 20;
-                options.CollectMemoryMetrics = true; // Enhanced memory tracking
-            })
-            
-            // Retry logic for resilience
-            .AddStreamingRetryBehavior(options =>
-            {
-                options.MaxRetryAttempts = 2;
-                options.InitialDelay = TimeSpan.FromSeconds(1);
-                options.RetryStrategy = RetryStrategy.ExponentialBackoff;
-                options.MaxTotalRetryTime = TimeSpan.FromMinutes(3);
             })
             
             // Circuit breaker for system protection
@@ -1084,12 +1084,20 @@ public static class ServiceCollectionExtensions
                 options.DurationOfBreak = TimeSpan.FromMinutes(1);
             })
             
+            // Retry logic for resilience, inside the circuit breaker so it sees the handler's own exceptions
+            .AddStreamingRetryBehavior(options =>
+            {
+                options.MaxRetryAttempts = 2;
+                options.InitialDelay = TimeSpan.FromSeconds(1);
+                options.RetryStrategy = RetryStrategy.ExponentialBackoff;
+                options.MaxTotalRetryTime = TimeSpan.FromMinutes(3);
+            })
+            
             // Comprehensive logging ties everything together
             .AddStreamingLoggingBehavior(options =>
             {
                 options.LogProgressEveryNItems = 2500;
                 options.LogProgressEveryNSeconds = 45;
-                options.LogDetailedMetrics = true;
             });
     }
 

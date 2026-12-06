@@ -6,10 +6,10 @@ namespace FS.Mediator.Features.NotificationHandling.Publishers;
 /// The default <see cref="INotificationPublisher"/>: starts every handler in registration order, then waits for all
 /// of them with <see cref="Task.WhenAll(Task[])"/>.
 /// <para>
-/// Exceptions: a handler that fails asynchronously (a faulted task) does not stop the others; once all have finished,
-/// awaiting the publish rethrows the first failure in registration order. A handler that throws synchronously, before
-/// returning its task, stops the publish at that point: handlers registered after it are not started, and handlers
-/// already started are not awaited.
+/// Exceptions: a failing handler never stops the others, whether it fails asynchronously (a faulted task) or throws
+/// synchronously before returning its task; a synchronous throw is turned into a faulted task, so the handlers
+/// registered after it are still started. Once every handler has finished, awaiting the publish rethrows the first
+/// failure in registration order; the returned task's <see cref="Task.Exception"/> holds all of them.
 /// </para>
 /// </summary>
 public sealed class ParallelNotificationPublisher : INotificationPublisher

@@ -154,8 +154,9 @@ public class StreamHealthMetrics
     public string RequestTypeName { get; set; } = string.Empty;
     
     /// <summary>
-    /// Custom properties that can be added by specific behaviors or handlers.
-    /// This provides extensibility for domain-specific metrics.
+    /// Free-form values for a custom <see cref="Services.IStreamHealthReporter"/>. The built-in behaviors never add to
+    /// it; the same metrics instance is passed to every report of a stream, so a reporter can keep per-stream state
+    /// here.
     /// </summary>
     public ConcurrentDictionary<string, object> CustomProperties { get; } = new();
     

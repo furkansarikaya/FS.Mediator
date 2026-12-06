@@ -147,9 +147,7 @@ public class BackpressureConfigurationTests : IClassFixture<BackpressureWarmUp>
         Assert.Equal(0.5, options.LowWaterMarkThreshold);
         Assert.Equal(1000, options.MaxThrottleDelayMs);
         Assert.Equal(2, options.SampleRate);
-        Assert.Equal(30, options.MeasurementWindowSeconds);
         Assert.True(options.PreferNewerItems);
-        Assert.False(options.EnableAdaptiveBackpressure);
         Assert.Null(options.CustomBackpressureTrigger);
         Assert.Null(options.CustomBackpressureHandler);
         Assert.True(options.CollectDetailedMetrics);

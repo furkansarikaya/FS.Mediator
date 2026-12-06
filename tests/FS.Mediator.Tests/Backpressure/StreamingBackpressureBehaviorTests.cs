@@ -74,16 +74,18 @@ public class StreamingBackpressureBehaviorTests : IClassFixture<BackpressureWarm
     }
 
     [Theory]
-    [InlineData(true, "preferring newer items in buffer")]
-    [InlineData(false, "preferring current item")]
-    public async Task Drop_strategy_drops_items_once_buffer_is_full(bool preferNewer, string expectedLog)
+    // PreferNewerItems: the oldest buffered items (2, 3) make room for 12 and 13
+    [InlineData(true, "dropped the oldest buffered item", new[] { 1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 })]
+    // Otherwise the incoming items (12, 13) are discarded
+    [InlineData(false, "dropping the incoming item", new[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 })]
+    public async Task Drop_strategy_drops_items_once_buffer_is_full(bool preferNewer, string expectedLog, int[] expected)
     {
         await using var s = new BackpressureScenario(Configure(BackpressureStrategy.Drop, o => o.PreferNewerItems = preferNewer), Ct);
         await s.StartAsync();
         await s.PushAsync(2, 3, 4, 5, 6, 7, 8, 9, 10, 11); // items 6..11 pass under backpressure (buffer 4..9 < 10)
-        await s.PushAsync(12, 13);                         // buffer full (10): dropped; dropped items do not count
+        await s.PushAsync(12, 13);                         // buffer full (10): one item dropped for each
 
-        Assert.Equal(Enumerable.Range(1, 11), await s.CompleteAndDrainAsync());
+        Assert.Equal(expected, await s.CompleteAndDrainAsync());
         Assert.Contains("buffer size 4 exceeded high watermark 4", s.Log.Single("Backpressure triggered"));
         Assert.Equal(2, s.Log.Messages.Count(m => m.Contains(expectedLog)));
         Assert.Equal(2L, s.Completion("ItemsDropped"));

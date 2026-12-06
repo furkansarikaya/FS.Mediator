@@ -25,19 +25,19 @@ namespace FS.Mediator.Tests.Registration;
 public class PackageRegistrationTests
 {
     [Fact]
-    public void Resilience_package_registers_logging_retry_breaker_performance_in_order()
+    public void Resilience_package_registers_logging_breaker_retry_performance_in_order()
     {
         var services = new ServiceCollection();
 
         Assert.Same(services, services.AddStreamingResiliencePackage());
 
         Assert.Equal(
-            [typeof(StreamingLoggingBehavior<,>), typeof(StreamingRetryBehavior<,>), typeof(StreamingCircuitBreakerBehavior<,>), typeof(StreamingPerformanceBehavior<,>)],
+            [typeof(StreamingLoggingBehavior<,>), typeof(StreamingCircuitBreakerBehavior<,>), typeof(StreamingRetryBehavior<,>), typeof(StreamingPerformanceBehavior<,>)],
             StreamBehaviors(services));
         Assert.All(services.Where(d => d.ServiceType.Name.StartsWith("IStreamPipelineBehavior")), d => Assert.Equal(ServiceLifetime.Transient, d.Lifetime));
 
         var logging = SingleOptions<StreamingLoggingOptions>(services);
-        Assert.Equal((1000, 30, true), (logging.LogProgressEveryNItems, logging.LogProgressEveryNSeconds, logging.LogDetailedMetrics));
+        Assert.Equal((1000, 30), (logging.LogProgressEveryNItems, logging.LogProgressEveryNSeconds));
 
         var retry = SingleOptions<StreamingRetryOptions>(services);
         Assert.Equal(2, retry.MaxRetryAttempts);
@@ -68,15 +68,15 @@ public class PackageRegistrationTests
                 typeof(StreamingBackpressureBehavior<,>),
                 typeof(HealthCheckBehavior<,>),
                 typeof(StreamingPerformanceBehavior<,>),
-                typeof(StreamingRetryBehavior<,>),
                 typeof(StreamingCircuitBreakerBehavior<,>),
+                typeof(StreamingRetryBehavior<,>),
                 typeof(StreamingLoggingBehavior<,>),
             ],
             StreamBehaviors(services));
 
         var performance = SingleOptions<StreamingPerformanceOptions>(services);
-        Assert.Equal((3000, 50.0, 20, true),
-            (performance.TimeToFirstItemWarningMs, performance.MinimumThroughputItemsPerSecond, performance.ThroughputCheckIntervalSeconds, performance.CollectMemoryMetrics));
+        Assert.Equal((3000, 50.0, 20),
+            (performance.TimeToFirstItemWarningMs, performance.MinimumThroughputItemsPerSecond, performance.ThroughputCheckIntervalSeconds));
 
         var retry = SingleOptions<StreamingRetryOptions>(services);
         Assert.Equal(2, retry.MaxRetryAttempts);
@@ -91,7 +91,7 @@ public class PackageRegistrationTests
         Assert.Equal(TimeSpan.FromMinutes(1), breaker.DurationOfBreak);
 
         var logging = SingleOptions<StreamingLoggingOptions>(services);
-        Assert.Equal((2500, 45, true), (logging.LogProgressEveryNItems, logging.LogProgressEveryNSeconds, logging.LogDetailedMetrics));
+        Assert.Equal((2500, 45), (logging.LogProgressEveryNItems, logging.LogProgressEveryNSeconds));
 
         // Health check uses the DataProcessing preset.
         var health = SingleOptions<HealthCheckBehaviorOptions>(services);
@@ -123,7 +123,7 @@ public class PackageRegistrationTests
 
         var backpressure = SingleOptions<BackpressureOptions>(services);
         Assert.Equal(BackpressureStrategy.Drop, backpressure.Strategy);
-        Assert.Equal(10, backpressure.MeasurementWindowSeconds);
+        Assert.True(backpressure.PreferNewerItems);
     }
 }
 

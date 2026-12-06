@@ -65,6 +65,8 @@ as a singleton; preset overloads (`RetryPreset`, `TimeoutPreset`, …) are switc
 `Action<TOptions>` overload. Behaviors are not added by `AddFSMediator`; callers opt in, and order matters.
 Options are validated by an internal `Validate()` (throws `ArgumentOutOfRangeException` naming the option) both in
 `AddXxxBehavior` after the configure lambda and in the behavior constructor; add rules there for new options.
+Every public settable option must be read by library code outside its options type (`OptionsUsageGuardTests` scans
+the IL); implement an option or don't add it.
 
 **Feature layout.** Each folder under `Features/` is one concern with `Behaviors/` (request) and
 `Behaviors/Streaming/` (stream variant), plus `Models/{Options,Enums}` and `Exceptions/`. Request and streaming

@@ -30,7 +30,7 @@
         <!-- Package Release Notes -->
         <PackageReleaseNotes>FS.Mediator 11.0 targets .NET 11 and has no package dependencies.
 New: reflection-free cached dispatch (~0.13 µs per SendAsync), void requests (IRequest / IRequestHandler&lt;T&gt;), notification publish strategies, OpenTelemetry-compatible tracing and metrics, circuit breaker health reporting for readiness probes, stream operators (BatchByCountOrTime, SelectParallel, RateLimit), resumable streaming retries and options validation.
-Fixed: pull-driven streaming behaviors (no more buffering the whole source for slow consumers), O(1) circuit breaker decisions, exception unwrapping, interceptor and scanning bugs and more.
+Fixed: pull-driven streaming behaviors (no more buffering the whole source for slow consumers), streaming packages that never retried, O(1) circuit breaker decisions, exception unwrapping, interceptor and scanning bugs and more. Options that never had an effect were removed.
 Breaking changes and the full list: https://github.com/furkansarikaya/FS.Mediator/blob/main/CHANGELOG.md</PackageReleaseNotes>
 
         <!-- Symbols: portable PDBs in a .snupkg; Source Link is built into the SDK (no package needed) -->

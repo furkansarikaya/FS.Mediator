@@ -50,17 +50,11 @@ public class ResourceManagementModelTests
     }
 
     [Theory]
-    // Strings, not nameof: referencing the obsolete members would raise CS0618
     [InlineData("MaxTrackedDisposableResources")]
     [InlineData("EnableDisposableResourceTracking")]
-    public void Disposable_tracking_options_are_marked_obsolete(string property)
+    public void Disposable_tracking_options_are_gone(string property)
     {
-        // Neither behavior ever tracked disposables, so these settings had no effect; they are kept for source
-        // compatibility and flagged so callers learn that.
-        var attribute = typeof(ResourceManagementOptions).GetProperty(property)!.GetCustomAttribute<ObsoleteAttribute>();
-
-        Assert.NotNull(attribute);
-        Assert.False(attribute.IsError);
-        Assert.Contains("has no effect and will be removed in a future version", attribute.Message);
+        // Neither behavior ever tracked disposables; the settings had no effect and were removed in 11.0.
+        Assert.Null(typeof(ResourceManagementOptions).GetProperty(property));
     }
 }

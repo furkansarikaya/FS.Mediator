@@ -102,62 +102,20 @@ public class BackpressureOptions
     public int SampleRate { get; set; } = 2;
     
     /// <summary>
-    /// Gets or sets the time window for measuring producer vs consumer rates (in seconds).
-    /// This is your "measurement window" for detecting when backpressure is needed.
-    /// Default is 30 seconds - long enough to be meaningful, short enough to be responsive.
-    /// 
-    /// Shorter windows (5-15 seconds):
-    /// - More responsive to sudden spikes
-    /// - May trigger false alarms from temporary fluctuations
-    /// 
-    /// Longer windows (60-300 seconds):
-    /// - More stable, avoids false alarms
-    /// - Less responsive to genuine problems
-    /// 
-    /// The sweet spot is usually 15-60 seconds depending on your data patterns.
-    /// </summary>
-    public int MeasurementWindowSeconds { get; set; } = 30;
-    
-    /// <summary>
-    /// Gets or sets whether to prioritize newer or older items when dropping under pressure.
-    /// true = drop older items (tail drop), false = drop newer items (head drop).
+    /// Gets or sets which item the <see cref="BackpressureStrategy.Drop"/> strategy discards when the buffer is full
+    /// (<see cref="MaxBufferSize"/> items waiting for the consumer). Other strategies ignore it.
     /// Default is true - keep the most recent data.
-    /// 
-    /// This is a crucial business decision:
-    /// 
-    /// **Drop Older Items (true)**:
-    /// - Best for real-time data (stock prices, sensor readings)
-    /// - Ensures you always have the latest information
-    /// - Example: Keep the most recent temperature readings, discard old ones
-    /// 
-    /// **Drop Newer Items (false)**:
-    /// - Best for historical/sequential data (log processing, event streams)
-    /// - Maintains chronological order and completeness
-    /// - Example: Process log entries in order, reject new ones if overwhelmed
+    ///
+    /// - true (drop oldest): the oldest item still waiting in the buffer is discarded and the incoming item is
+    ///   buffered, so the consumer always catches up with the latest data. Best for real-time data where only the
+    ///   current value matters (prices, sensor readings, status updates).
+    /// - false (drop newest): the incoming item is discarded and the buffered items are kept, so what the consumer
+    ///   receives is an unbroken prefix of what was produced up to the moment the buffer filled. Best for
+    ///   sequential data (log entries, events) where a gap at the end is preferable to gaps in the middle.
+    ///
+    /// Either way the delivered items keep their production order, and each discarded item counts as dropped.
     /// </summary>
     public bool PreferNewerItems { get; set; } = true;
-    
-    /// <summary>
-    /// Gets or sets whether to enable adaptive backpressure that adjusts strategy based on conditions.
-    /// When enabled, the system can automatically switch between strategies for optimal performance.
-    /// Default is false - use a single consistent strategy.
-    /// 
-    /// Adaptive backpressure is like having a smart traffic management system that:
-    /// - Uses different strategies based on traffic patterns
-    /// - Learns from historical data to make better decisions
-    /// - Automatically adjusts thresholds based on system performance
-    /// 
-    /// Enable this for:
-    /// - Variable workloads with unpredictable patterns
-    /// - Systems that need to optimize for different objectives over time
-    /// - Production systems with sophisticated monitoring
-    /// 
-    /// Keep disabled for:
-    /// - Predictable workloads
-    /// - Systems where consistency is more important than optimization
-    /// - Development/testing environments
-    /// </summary>
-    public bool EnableAdaptiveBackpressure { get; set; } = false;
     
     /// <summary>
     /// Gets or sets custom logic for determining when to apply backpressure.

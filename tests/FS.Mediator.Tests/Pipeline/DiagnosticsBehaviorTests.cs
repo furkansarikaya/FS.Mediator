@@ -235,6 +235,8 @@ public class StreamingLoggingBehaviorTests
 
         Assert.Equal("Stream processing task failed for TimedStream", ex.Message);
         Assert.Equal(1, ex.StreamPosition);
+        Assert.Equal(1, ex.SuccessfulItemCount);
+        Assert.Equal(host.Time.GetUtcNow().UtcDateTime, ex.FailureTime);
         Assert.NotNull(ex.InnerException);
     }
 

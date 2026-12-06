@@ -164,7 +164,11 @@ public class StreamingLoggingBehavior<TRequest, TResponse> : IStreamPipelineBeha
                 throw new StreamingOperationException(
                     $"Stream processing task failed for {requestName}",
                     metrics.ItemCount,
-                    ex);
+                    ex)
+                {
+                    FailureTime = UtcNow,
+                    SuccessfulItemCount = metrics.ItemCount
+                };
             }
         }
         finally

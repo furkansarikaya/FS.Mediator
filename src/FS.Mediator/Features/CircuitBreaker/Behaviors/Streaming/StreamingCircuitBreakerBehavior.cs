@@ -181,7 +181,8 @@ public class StreamingCircuitBreakerBehavior<TRequest, TResponse> : IStreamPipel
                     streamMetrics.ItemCount,
                     ex)
                 {
-                    FailureTime = _timeProvider.GetUtcNow().UtcDateTime
+                    FailureTime = _timeProvider.GetUtcNow().UtcDateTime,
+                    SuccessfulItemCount = streamMetrics.ItemCount
                 };
             }
         }

@@ -19,6 +19,7 @@ using FS.Mediator.Features.Retry.Behaviors;
 using FS.Mediator.Features.Retry.Models.Enums;
 using FS.Mediator.Features.Retry.Models.Options;
 using FS.Mediator.Features.Timeout.Behaviors;
+using FS.Mediator.Features.Timeout.Exceptions;
 using FS.Mediator.Features.Timeout.Behaviors.Streaming;
 using FS.Mediator.Features.Timeout.Models.Enums;
 using FS.Mediator.Features.Timeout.Models.Options;
@@ -30,6 +31,8 @@ namespace FS.Mediator.Tests.Registration;
 // Exception types whose names drive the name-based preset predicates.
 public class FakeConnectionLostException : Exception;
 public class FakeDeadLockDetectedException : Exception;
+public class FakeDeadlockVictimException : Exception;
+public class FakeDEADLOCKException : Exception;
 public class FakeBusinessRuleException : Exception;
 public class FakeValidationFailedException : Exception;
 
@@ -77,6 +80,9 @@ public class PresetRegistrationTests
         { new TimeoutException(), true },                         // type name contains "Timeout"
         { new FakeConnectionLostException(), true },              // type name contains "Connection"
         { new FakeDeadLockDetectedException(), true },            // type name contains "DeadLock"
+        { new FakeDeadlockVictimException(), true },              // type name match is case-insensitive
+        { new FakeDEADLOCKException(), true },
+        { new InvalidOperationException("Deadlock found when trying to get lock"), true }, // message, case-insensitive
         { new InvalidOperationException("query TIMEOUT"), true }, // message, case-insensitive
         { new InvalidOperationException("constraint"), false },
     };
@@ -95,6 +101,9 @@ public class PresetRegistrationTests
         { new HttpRequestException(), true },
         { new TaskCanceledException(), true },
         { new SocketException(), true },
+        { new TimeoutException("timed out"), true },
+        // The timeout behavior's exception: a timed-out HTTP call is the canonical transient failure
+        { new MediatorTimeoutException(typeof(string), TimeSpan.FromSeconds(15)), true },
         { new InvalidOperationException("Gateway Timeout"), true },
         { new InvalidOperationException("status 503"), true },
         { new InvalidOperationException("status 502"), true },
@@ -333,14 +342,14 @@ public class PresetRegistrationTests
             BackpressurePreset.RealTime, new BackpressureOptions
             {
                 Strategy = BackpressureStrategy.Drop, MaxBufferSize = 5_000, HighWaterMarkThreshold = 0.6,
-                LowWaterMarkThreshold = 0.2, PreferNewerItems = true, MeasurementWindowSeconds = 10, CollectDetailedMetrics = true,
+                LowWaterMarkThreshold = 0.2, PreferNewerItems = true, CollectDetailedMetrics = true,
             }
         },
         {
             BackpressurePreset.Analytics, new BackpressureOptions
             {
                 Strategy = BackpressureStrategy.Sample, MaxBufferSize = 25_000, HighWaterMarkThreshold = 0.8,
-                LowWaterMarkThreshold = 0.4, SampleRate = 10, EnableAdaptiveBackpressure = true, CollectDetailedMetrics = true,
+                LowWaterMarkThreshold = 0.4, SampleRate = 10, CollectDetailedMetrics = true,
             }
         },
         {
@@ -366,9 +375,7 @@ public class PresetRegistrationTests
         Assert.Equal(expected.LowWaterMarkThreshold, actual.LowWaterMarkThreshold);
         Assert.Equal(expected.MaxThrottleDelayMs, actual.MaxThrottleDelayMs);
         Assert.Equal(expected.SampleRate, actual.SampleRate);
-        Assert.Equal(expected.MeasurementWindowSeconds, actual.MeasurementWindowSeconds);
         Assert.Equal(expected.PreferNewerItems, actual.PreferNewerItems);
-        Assert.Equal(expected.EnableAdaptiveBackpressure, actual.EnableAdaptiveBackpressure);
         Assert.Equal(expected.CollectDetailedMetrics, actual.CollectDetailedMetrics);
         Assert.Null(actual.CustomBackpressureTrigger);
         Assert.Null(actual.CustomBackpressureHandler);

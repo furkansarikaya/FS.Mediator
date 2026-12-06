@@ -58,16 +58,21 @@ public class ResourceManagementOptions
     public bool AutoTriggerGarbageCollection { get; set; } = false;
     
     /// <summary>
-    /// Gets or sets whether to force a full garbage collection (all generations).
-    /// This is more aggressive but can reclaim more memory at the cost of longer pauses.
-    /// Only applies when AutoTriggerGarbageCollection is true.
-    /// Default is false - use standard GC.
+    /// Gets or sets whether the <see cref="ResourceCleanupStrategy.Balanced"/> and
+    /// <see cref="ResourceCleanupStrategy.Aggressive"/> strategies ask the runtime to compact the large object heap at
+    /// the next full collection (the streaming behavior only for streams running longer than 10 minutes). It does not
+    /// itself run a full collection: only <see cref="ResourceCleanupStrategy.Aggressive"/> does. Only applies when
+    /// <see cref="AutoTriggerGarbageCollection"/> is true; <see cref="ResourceCleanupStrategy.Conservative"/> ignores it.
+    /// Default is false.
     /// </summary>
     public bool ForceFullGarbageCollection { get; set; } = false;
     
     /// <summary>
     /// Gets or sets the interval for monitoring resource usage (in seconds).
-    /// More frequent monitoring provides better responsiveness but uses more CPU.
+    /// The streaming behavior runs its periodic check (status log, growth-per-item and GC-frequency warnings) at most
+    /// once per interval while items flow (0 = on every item); its pressure check runs every 1,000 items regardless.
+    /// The request behavior checks every request before and after the handler and uses the interval only for its
+    /// periodic maintenance (dropping stale sessions and logging a summary).
     /// Default is 30 seconds.
     /// 
     /// Adjust based on your needs:
@@ -89,29 +94,12 @@ public class ResourceManagementOptions
     /// This provides valuable debugging information but adds overhead.
     /// Default is false - only enable for troubleshooting.
     /// 
-    /// Detailed stats include:
-    /// - Generation-specific GC counts
-    /// - Large object heap usage
-    /// - Working set vs. managed memory
-    /// - Memory pressure indicators
+    /// Logged at Debug level on every check: managed memory, collection counts per generation, working set, the
+    /// session's memory growth and duration (streams: also items processed, memory per item and items per second).
+    /// The request behavior also reports memory after a full collection, so with this option every check forces a
+    /// full blocking collection.
     /// </summary>
     public bool CollectDetailedMemoryStats { get; set; } = false;
-    
-    /// <summary>
-    /// Obsolete: has no effect. Neither the request nor the streaming resource management behavior tracks
-    /// <see cref="IDisposable"/> resources, so there is no tracking limit to configure.
-    /// Default is 1000; the value is ignored.
-    /// </summary>
-    [Obsolete("MaxTrackedDisposableResources has no effect and will be removed in a future version.")]
-    public int MaxTrackedDisposableResources { get; set; } = 1000;
-
-    /// <summary>
-    /// Obsolete: has no effect. Neither the request nor the streaming resource management behavior tracks or
-    /// disposes <see cref="IDisposable"/> resources created by handlers; dispose them in the handler instead.
-    /// Default is true; the value is ignored.
-    /// </summary>
-    [Obsolete("EnableDisposableResourceTracking has no effect and will be removed in a future version.")]
-    public bool EnableDisposableResourceTracking { get; set; } = true;
     
     /// <summary>
     /// Gets or sets a custom action to execute when resource pressure is detected.

@@ -57,16 +57,6 @@ public class StreamingPerformanceOptions
     public int TotalDurationWarningMs { get; set; } = 300_000; // 5 minutes
     
     /// <summary>
-    /// Gets or sets whether to collect detailed memory usage metrics during streaming.
-    /// This can help identify memory leaks or excessive memory usage in stream processing.
-    /// Default is false (disabled due to performance overhead).
-    /// 
-    /// Enable this only when investigating specific performance issues, as it adds
-    /// measurement overhead to every stream operation.
-    /// </summary>
-    public bool CollectMemoryMetrics { get; set; } = false;
-
-    /// <summary>
     /// Throws when a threshold is negative (or NaN): a negative <see cref="TimeToFirstItemWarningMs"/> or
     /// <see cref="TotalDurationWarningMs"/> would warn on every stream, a negative or NaN
     /// <see cref="MinimumThroughputItemsPerSecond"/> could never warn, and a negative

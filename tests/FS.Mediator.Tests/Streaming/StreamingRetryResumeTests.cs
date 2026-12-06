@@ -166,6 +166,7 @@ public class StreamingRetryResumeTests
 
         Assert.Equal("Stream failed after 3 attempts", ex.Message);
         Assert.Equal(3, ex.StreamPosition); // positions 0..2 reached the consumer
+        Assert.Equal(3, ex.SuccessfulItemCount);
         Assert.Equal([0, 1, 2], delivered);
         Assert.Equal(3, upstream.Runs);
     }

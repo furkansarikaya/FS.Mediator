@@ -111,7 +111,8 @@ public class StreamingRetryBehavior<TRequest, TResponse> : IStreamPipelineBehavi
                                 totalItemsProcessed,
                                 lastException)
                             {
-                                FailureTime = _timeProvider.GetUtcNow().UtcDateTime
+                                FailureTime = _timeProvider.GetUtcNow().UtcDateTime,
+                                SuccessfulItemCount = deliveredItems
                             };
                         }
                     }
@@ -185,7 +186,8 @@ public class StreamingRetryBehavior<TRequest, TResponse> : IStreamPipelineBehavi
                                 totalItemsProcessed,
                                 ex)
                             {
-                                FailureTime = _timeProvider.GetUtcNow().UtcDateTime
+                                FailureTime = _timeProvider.GetUtcNow().UtcDateTime,
+                                SuccessfulItemCount = deliveredItems
                             };
                         }
 

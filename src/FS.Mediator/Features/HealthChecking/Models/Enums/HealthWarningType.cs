@@ -21,9 +21,17 @@ public enum HealthWarningType
     /// <summary>An error occurred while processing the stream.</summary>
     ErrorOccurred,
 
-    /// <summary>A resource needed by the stream is exhausted.</summary>
+    /// <summary>
+    /// A resource needed by the stream is exhausted. Not raised by the built-in checks; for warnings a custom
+    /// <see cref="Services.IStreamHealthReporter"/> adds to <see cref="StreamHealthMetrics.HealthWarnings"/>, which the
+    /// behavior escalates as critical.
+    /// </summary>
     ResourceExhaustion,
 
-    /// <summary>Performance degraded noticeably compared to earlier processing.</summary>
+    /// <summary>
+    /// Performance degraded noticeably compared to earlier processing. Not raised by the built-in checks; for warnings
+    /// a custom <see cref="Services.IStreamHealthReporter"/> adds to <see cref="StreamHealthMetrics.HealthWarnings"/>
+    /// (not escalated as critical).
+    /// </summary>
     PerformanceDegradation
 }

@@ -41,8 +41,13 @@ public class StreamingOperationException : Exception
     public DateTime FailureTime { get; init; }
     
     /// <summary>
-    /// Gets or sets the number of items that were successfully yielded before the failure.
-    /// This helps determine if the stream was partially successful.
+    /// Gets or sets the number of items the throwing behavior passed on to its consumer before the failure, so a
+    /// value above zero means the stream partially succeeded. Set by the built-in behaviors that throw this exception:
+    /// for the circuit breaker and the logging behavior it equals <see cref="StreamPosition"/>; for the retry behavior
+    /// it counts the items delivered over all attempts (with
+    /// <see cref="FS.Mediator.Features.Retry.Models.Enums.StreamingRetryStrategy.RestartFromBeginning"/> items
+    /// received again after a retry are counted again), while <see cref="StreamPosition"/> is the position reached by
+    /// the last attempt. 0 when the stream was rejected before it started (open circuit).
     /// </summary>
     public long SuccessfulItemCount { get; set; }
 }

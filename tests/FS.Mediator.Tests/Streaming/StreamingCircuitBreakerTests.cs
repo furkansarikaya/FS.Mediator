@@ -75,6 +75,7 @@ public class StreamingCircuitBreakerTests
             Assert.Equal("Circuit breaker protected stream failed for BreakerLifecycleStream", failure.Message);
             Assert.Equal("downstream down", Assert.IsType<InvalidOperationException>(failure.InnerException).Message);
             Assert.Equal(2, failure.StreamPosition);
+            Assert.Equal(2, failure.SuccessfulItemCount);
             Assert.Equal(host.Time.GetUtcNow().UtcDateTime, failure.FailureTime);
             Assert.Equal([1, 2], delivered);
         }
@@ -84,6 +85,7 @@ public class StreamingCircuitBreakerTests
             () => mediator.CreateStream(new BreakerLifecycleStream(Fail: false), Ct).ToListAsync(Ct));
         Assert.Equal("Circuit breaker is open for BreakerLifecycleStream", rejected.Message);
         Assert.Equal(0, rejected.StreamPosition);
+        Assert.Equal(0, rejected.SuccessfulItemCount);
         Assert.Equal(host.Time.GetUtcNow().UtcDateTime, rejected.FailureTime);
         Assert.Equal(["fail", "fail"], host.Log.Entries);
 

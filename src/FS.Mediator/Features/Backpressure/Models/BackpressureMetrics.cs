@@ -17,12 +17,12 @@ public class BackpressureMetrics
     public int MaxBufferSize { get; init; }
     
     /// <summary>
-    /// Rate at which items are being produced (items per second).
+    /// Average rate at which items have been produced since the stream started (items per second).
     /// </summary>
     public double ProducerRate { get; init; }
     
     /// <summary>
-    /// Rate at which items are being consumed (items per second).
+    /// Average rate at which items have been consumed since the stream started (items per second).
     /// </summary>
     public double ConsumerRate { get; init; }
     

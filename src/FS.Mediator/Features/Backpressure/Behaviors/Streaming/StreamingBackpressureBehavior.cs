@@ -69,10 +69,12 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
     }
 
     /// <summary>
-    /// Items written to the buffer and not yet taken by the consumer. Read by the producer while it decides
-    /// about the next item, so that item is not counted, and neither are items that were dropped or skipped.
+    /// Items written to the buffer and not yet taken by the consumer or evicted by the Drop strategy. Read by the
+    /// producer while it decides about the next item, so that item is not counted, and neither are items that were
+    /// dropped or skipped.
     /// </summary>
-    private static long BufferedItems(BackpressureSession session) => session.ItemsWritten - session.ItemsConsumed;
+    private static long BufferedItems(BackpressureSession session) =>
+        session.ItemsWritten - session.ItemsConsumed - session.ItemsEvicted;
 
     /// <inheritdoc />
     public async IAsyncEnumerable<TResponse> HandleAsync(
@@ -91,7 +93,8 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
         var channelOptions = new BoundedChannelOptions(_options.MaxBufferSize)
         {
             FullMode = BoundedChannelFullMode.Wait, // This creates natural backpressure
-            SingleReader = true,  // Optimize for single consumer
+            // Single consumer, except that Drop with PreferNewerItems lets the producer take the oldest item out
+            SingleReader = !EvictsOldest,
             SingleWriter = true   // Optimize for single producer
         };
         
@@ -133,7 +136,7 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
                     if (backpressureNeeded)
                     {
                         // Apply the configured backpressure strategy
-                        var handled = await ApplyBackpressureStrategyAsync(session, item, writer, producerToken);
+                        var handled = await ApplyBackpressureStrategyAsync(session, item, channel, producerToken);
                         
                         if (!handled)
                         {
@@ -302,13 +305,14 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
     private async Task<bool> ApplyBackpressureStrategyAsync(
         BackpressureSession session, 
         TResponse item, 
-        ChannelWriter<BackpressureWrapper<TResponse>> writer, 
+        Channel<BackpressureWrapper<TResponse>> channel, 
         CancellationToken cancellationToken)
     {
+        var writer = channel.Writer;
         return _options.Strategy switch
         {
             BackpressureStrategy.Buffer => await ApplyBufferStrategyAsync(session, item, writer, cancellationToken),
-            BackpressureStrategy.Drop => await ApplyDropStrategyAsync(session, item, writer, cancellationToken),
+            BackpressureStrategy.Drop => await ApplyDropStrategyAsync(session, item, channel, cancellationToken),
             BackpressureStrategy.Throttle => await ApplyThrottleStrategyAsync(session, item, writer, cancellationToken),
             BackpressureStrategy.Sample => await ApplySampleStrategyAsync(session, item, writer, cancellationToken),
             BackpressureStrategy.Block => await ApplyBlockStrategyAsync(session, item, writer, cancellationToken),
@@ -367,40 +371,39 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
     }
     
     /// <summary>
-    /// Drop strategy: Discard items when under pressure.
-    /// This is like a restaurant that stops taking orders when the kitchen is overwhelmed.
-    /// Maintains system stability at the cost of losing some data.
+    /// True when the Drop strategy keeps the newest items, i.e. evicts the oldest buffered item when the buffer is full.
+    /// </summary>
+    private bool EvictsOldest => _options.Strategy == BackpressureStrategy.Drop && _options.PreferNewerItems;
+
+    /// <summary>
+    /// Drop strategy: once the buffer is full, discard either the oldest buffered item (to make room for the incoming
+    /// one, <see cref="BackpressureOptions.PreferNewerItems"/> = true) or the incoming item (false). Below capacity
+    /// the item is buffered as usual.
     /// </summary>
     private async Task<bool> ApplyDropStrategyAsync(
         BackpressureSession session, 
         TResponse item, 
-        ChannelWriter<BackpressureWrapper<TResponse>> writer, 
+        Channel<BackpressureWrapper<TResponse>> channel, 
         CancellationToken cancellationToken)
     {
-        var currentBufferEstimate = BufferedItems(session);
-        
-        // Decide whether to drop based on buffer pressure and configuration
-        var shouldDrop = currentBufferEstimate >= session.MaxBufferSize;
-        
-        if (shouldDrop)
+        if (BufferedItems(session) >= session.MaxBufferSize)
         {
-            // Implement drop preference logic
-            if (_options.PreferNewerItems)
+            if (!_options.PreferNewerItems)
             {
-                // Drop this item (older items in buffer are preserved)
-                _logger.LogDebug("Dropping current item for session {SessionId} - preferring newer items in buffer", session.SessionId);
+                _logger.LogDebug("Buffer full for session {SessionId}: dropping the incoming item, keeping the buffered ones", session.SessionId);
                 return false;
             }
-            else
+
+            // Keep the newest data: take the oldest waiting item out of the buffer so the incoming one fits. If the
+            // consumer took it first there is room anyway.
+            if (channel.Reader.TryRead(out _))
             {
-                // Try to make room by dropping older items (this is conceptual - actual implementation would need buffer access)
-                _logger.LogDebug("Attempting to drop older items for session {SessionId} - preferring current item", session.SessionId);
-                // For simplicity, we'll still drop the current item in this implementation
-                return false;
+                session.ItemsEvicted++;
+                session.ItemsDropped++;
+                _logger.LogDebug("Buffer full for session {SessionId}: dropped the oldest buffered item to keep the incoming one", session.SessionId);
             }
         }
         
-        // Not dropping - send the item through
         var wrapper = new BackpressureWrapper<TResponse>
         {
             Item = item,
@@ -409,7 +412,7 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
             BackpressureApplied = true
         };
         
-        await writer.WriteAsync(wrapper, cancellationToken).ConfigureAwait(false);
+        await channel.Writer.WriteAsync(wrapper, cancellationToken).ConfigureAwait(false);
         return true;
     }
     
@@ -553,11 +556,7 @@ public class StreamingBackpressureBehavior<TRequest, TResponse>(
         
         session.LastMonitoringCheck = now;
         
-        // Calculate current rates
-        var timeWindow = TimeSpan.FromSeconds(_options.MeasurementWindowSeconds);
-        var windowStart = now - timeWindow;
-        
-        // Estimate current rates (in a real implementation, you'd track these more precisely)
+        // Average rates since the stream started
         var recentDuration = now - session.StartTime;
         var producerRate = recentDuration.TotalSeconds > 0 ? session.ItemsProduced / recentDuration.TotalSeconds : 0;
         var consumerRate = recentDuration.TotalSeconds > 0 ? session.ItemsConsumed / recentDuration.TotalSeconds : 0;
@@ -816,6 +815,8 @@ internal class BackpressureSession
     
     // Items handed to the buffer (produced minus dropped/skipped; the item being decided on is not included)
     public long ItemsWritten { get; set; }
+    // Buffered items the Drop strategy took back out (PreferNewerItems); also counted in ItemsDropped
+    public long ItemsEvicted { get; set; }
     
     // Consumption metrics  
     public long ItemsConsumed { get; set; }

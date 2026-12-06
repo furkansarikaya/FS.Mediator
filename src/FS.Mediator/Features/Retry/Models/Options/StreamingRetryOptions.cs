@@ -101,7 +101,7 @@ public class StreamingRetryOptions
         // Database-related transient issues
         if (exception.GetType().Name.Contains("Timeout") ||
             exception.GetType().Name.Contains("Connection") ||
-            exception.GetType().Name.Contains("Deadlock") ||
+            exception.GetType().Name.Contains("Deadlock", StringComparison.OrdinalIgnoreCase) ||
             exception.Message.Contains("timeout", StringComparison.OrdinalIgnoreCase))
         {
             return true;

@@ -31,15 +31,6 @@ public class StreamingLoggingOptions
     public int LogProgressEveryNSeconds { get; set; } = 30;
     
     /// <summary>
-    /// Gets or sets whether to log detailed performance metrics at stream completion.
-    /// This includes items per second, total duration, and memory usage patterns.
-    /// Default is true.
-    /// 
-    /// Disable this in high-frequency scenarios where the logging overhead becomes significant.
-    /// </summary>
-    public bool LogDetailedMetrics { get; set; } = true;
-
-    /// <summary>
     /// Throws when <see cref="LogProgressEveryNItems"/> or <see cref="LogProgressEveryNSeconds"/> is negative
     /// (0 is the documented way to turn that kind of progress logging off).
     /// </summary>

@@ -39,6 +39,8 @@ public class DbConnectionBrokenException : Exception;
 
 public class DeadlockVictimException : Exception;
 
+public class SqlDeadLockException : Exception;
+
 public class StreamingRetryTests
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
@@ -180,6 +182,7 @@ public class StreamingRetryTests
         Assert.Equal("Stream failed after 3 attempts", ex.Message);
         Assert.Equal("attempt 3", Assert.IsType<TransientStreamException>(ex.InnerException).Message);
         Assert.Equal(1, ex.StreamPosition);
+        Assert.Equal(3, ex.SuccessfulItemCount); // item 0 delivered once per attempt
         Assert.Equal(host.Time.GetUtcNow().UtcDateTime, ex.FailureTime);
         Assert.Equal(3, Attempts(host, "exhaust"));
         Assert.Equal([0, 0, 0], delivered);
@@ -220,6 +223,7 @@ public class StreamingRetryTests
         Assert.Equal("Stream exceeded maximum retry time of 1000ms after 1 attempts", ex.Message);
         Assert.IsType<TransientStreamException>(ex.InnerException);
         Assert.Equal(2, ex.StreamPosition);
+        Assert.Equal(2, ex.SuccessfulItemCount);
         Assert.Equal(host.Time.GetUtcNow().UtcDateTime, ex.FailureTime);
         Assert.Equal(1, Attempts(host, "budget"));
     }
@@ -280,6 +284,7 @@ public class StreamingRetryTests
         "timeout-type" => new TimeoutException(),
         "connection-type" => new DbConnectionBrokenException(),
         "deadlock-type" => new DeadlockVictimException(),
+        "deadlock-type-other-case" => new SqlDeadLockException(),
         "timeout-message" => new InvalidOperationException("Operation TIMEOUT expired"),
         "business" => new InvalidOperationException("boom"),
         _ => new ArgumentException("bad argument"),
@@ -293,6 +298,7 @@ public class StreamingRetryTests
     [InlineData("timeout-type", true)]
     [InlineData("connection-type", true)]
     [InlineData("deadlock-type", true)]
+    [InlineData("deadlock-type-other-case", true)]
     [InlineData("timeout-message", true)]
     [InlineData("business", false)]
     [InlineData("argument", false)]
