@@ -180,14 +180,28 @@ public class RetryBehaviorTests
     }
 
     [Fact]
-    public async Task Negative_max_attempts_runs_nothing_and_reports_the_misconfiguration()
+    public void Negative_max_attempts_is_rejected_at_registration()
     {
-        var host = Build(o => o.MaxRetryAttempts = -1);
+        var ex = Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new ServiceCollection().AddRetryBehavior(o => o.MaxRetryAttempts = -1));
 
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => host.Mediator.SendAsync(new RetryProbe(0), Ct));
+        Assert.Equal(nameof(RetryPolicyOptions.MaxRetryAttempts), ex.ParamName);
+    }
+
+    [Fact]
+    public async Task Max_attempts_made_negative_after_construction_runs_nothing_and_reports_the_misconfiguration()
+    {
+        // The options object is mutable, so validation at construction cannot rule this out entirely
+        var options = new RetryPolicyOptions();
+        var behavior = new RetryBehavior<RetryProbe, string>(NullLogger<RetryBehavior<RetryProbe, string>>.Instance, options);
+        options.MaxRetryAttempts = -1;
+        var calls = 0;
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            behavior.HandleAsync(new RetryProbe(0), _ => { calls++; return Task.FromResult("ok"); }, Ct));
 
         Assert.Contains("without success or exception", ex.Message);
-        Assert.Empty(host.Log.Entries);
+        Assert.Equal(0, calls);
     }
 
     [Fact]

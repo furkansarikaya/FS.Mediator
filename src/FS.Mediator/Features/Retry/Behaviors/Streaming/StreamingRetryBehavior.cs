@@ -12,8 +12,15 @@ namespace FS.Mediator.Features.Retry.Behaviors.Streaming;
 /// <summary>
 /// Streaming pipeline behavior that implements intelligent retry logic for stream operations.
 /// 
-/// Retry for streaming is complex because streams can partially succeed. This implementation
-/// uses a "restart from beginning" strategy, which is the safest approach for most scenarios.
+/// Retry for streaming is complex because streams can partially succeed. Every retry runs the upstream stream again
+/// from its start; <see cref="StreamingRetryOptions.ResumeStrategy"/> decides what the consumer sees:
+/// <list type="bullet">
+/// <item><see cref="StreamingRetryStrategy.RestartFromBeginning"/> (default): every item of the new run is passed on,
+/// so the items the consumer already received before the failure are received again (duplicates).</item>
+/// <item><see cref="StreamingRetryStrategy.ResumeFromLastPosition"/>: the first N items of the new run are dropped,
+/// N being the number of items already passed to the consumer, so each position is received once. Correct only
+/// for streams that produce the same items in the same order on every run.</item>
+/// </list>
 /// The channel-based pattern allows us to handle retry logic with full try-catch capability
 /// while keeping yield statements completely separate.
 /// </summary>
@@ -40,7 +47,7 @@ public class StreamingRetryBehavior<TRequest, TResponse> : IStreamPipelineBehavi
         TimeProvider? timeProvider = null)
     {
         _logger = logger;
-        _options = options;
+        _options = OptionGuard.Validated(options, static o => o.Validate());
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
@@ -66,6 +73,8 @@ public class StreamingRetryBehavior<TRequest, TResponse> : IStreamPipelineBehavi
             {
                 var startTimestamp = _timeProvider.GetTimestamp();
                 var totalItemsProcessed = 0L;
+                var deliveredItems = 0L; // items handed to the consumer (written to the channel) over all attempts
+                var resumeFromLastPosition = _options.ResumeStrategy == StreamingRetryStrategy.ResumeFromLastPosition;
                 var attemptNumber = 0;
                 Exception? lastException = null;
 
@@ -102,13 +111,33 @@ public class StreamingRetryBehavior<TRequest, TResponse> : IStreamPipelineBehavi
                     {
                         var itemsInThisAttempt = 0L;
 
+                        // ResumeFromLastPosition: the upstream runs again from its start, and the items the consumer
+                        // already received on earlier attempts are dropped. With RestartFromBeginning nothing is
+                        // skipped, so the consumer receives those items a second time.
+                        var skipCount = resumeFromLastPosition ? deliveredItems : 0L;
+                        if (resumeFromLastPosition && attemptNumber > 0)
+                        {
+                            _logger.LogDebug("Resuming stream {RequestName}: skipping the first {SkipCount} items already delivered",
+                                requestName, skipCount);
+                        }
+
                         // Execute the stream attempt with full error handling
                         await foreach (var item in next(producerToken))
                         {
                             itemsInThisAttempt++;
+                            if (itemsInThisAttempt <= skipCount) continue; // delivered by an earlier attempt
+
                             totalItemsProcessed = itemsInThisAttempt; // For successful completion, this is the final count
 
                             await writer.WriteAsync(item, producerToken).ConfigureAwait(false);
+                            deliveredItems++;
+                        }
+
+                        if (itemsInThisAttempt < skipCount)
+                        {
+                            // The upstream is not repeatable: this run ended before the position already delivered.
+                            _logger.LogWarning("Resumed stream {RequestName} completed after {ItemCount} items, before the {SkipCount} items already delivered; nothing new was delivered",
+                                requestName, itemsInThisAttempt, skipCount);
                         }
 
                         // If we reach here, the stream completed successfully

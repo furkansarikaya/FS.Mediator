@@ -1,3 +1,4 @@
+using FS.Mediator.Internal;
 namespace FS.Mediator.Features.Performance.Models.Options;
 
 /// <summary>
@@ -64,4 +65,22 @@ public class StreamingPerformanceOptions
     /// measurement overhead to every stream operation.
     /// </summary>
     public bool CollectMemoryMetrics { get; set; } = false;
+
+    /// <summary>
+    /// Throws when a threshold is negative (or NaN): a negative <see cref="TimeToFirstItemWarningMs"/> or
+    /// <see cref="TotalDurationWarningMs"/> would warn on every stream, a negative or NaN
+    /// <see cref="MinimumThroughputItemsPerSecond"/> could never warn, and a negative
+    /// <see cref="ThroughputCheckIntervalSeconds"/> is meaningless (0 = check on every item).
+    /// </summary>
+    internal void Validate()
+    {
+        OptionGuard.AtLeast(TimeToFirstItemWarningMs, 0, nameof(TimeToFirstItemWarningMs),
+            "Streaming performance TimeToFirstItemWarningMs must be zero or greater.");
+        OptionGuard.NotNegative(MinimumThroughputItemsPerSecond, nameof(MinimumThroughputItemsPerSecond),
+            "Streaming performance MinimumThroughputItemsPerSecond must be zero or greater.");
+        OptionGuard.AtLeast(ThroughputCheckIntervalSeconds, 0, nameof(ThroughputCheckIntervalSeconds),
+            "Streaming performance ThroughputCheckIntervalSeconds must be zero (check on every item) or greater.");
+        OptionGuard.AtLeast(TotalDurationWarningMs, 0, nameof(TotalDurationWarningMs),
+            "Streaming performance TotalDurationWarningMs must be zero or greater.");
+    }
 }

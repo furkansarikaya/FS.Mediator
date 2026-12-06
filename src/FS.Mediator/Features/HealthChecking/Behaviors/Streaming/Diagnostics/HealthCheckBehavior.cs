@@ -1,3 +1,4 @@
+using FS.Mediator.Internal;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
@@ -41,6 +42,7 @@ public class HealthCheckBehavior<TRequest, TResponse>(
     : IStreamPipelineBehavior<TRequest, TResponse>
     where TRequest : IStreamRequest<TResponse>
 {
+    private readonly HealthCheckBehaviorOptions _options = OptionGuard.Validated(options, static o => o.Validate());
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     private readonly IGarbageCollector _gc = garbageCollector ?? SystemGarbageCollector.Instance;
 
@@ -53,7 +55,7 @@ public class HealthCheckBehavior<TRequest, TResponse>(
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         // Initialize health metrics for this stream instance
-        var healthMetrics = new StreamHealthMetrics(_timeProvider, _gc, options)
+        var healthMetrics = new StreamHealthMetrics(_timeProvider, _gc, _options)
         {
             RequestTypeName = typeof(TRequest).Name
         };
@@ -76,7 +78,7 @@ public class HealthCheckBehavior<TRequest, TResponse>(
         // consumer leaves early.
         var stallState = new StallState();
         var stallCheckPeriod = TimeSpan.FromSeconds(
-            Math.Max(1, Math.Min(options.HealthCheckIntervalSeconds, options.StallDetectionThresholdSeconds)));
+            Math.Max(1, Math.Min(_options.HealthCheckIntervalSeconds, _options.StallDetectionThresholdSeconds)));
         using var stallTimer = _timeProvider.CreateTimer(
             _ => CheckForStall(healthMetrics, stallState, producerToken), null, stallCheckPeriod, stallCheckPeriod);
 
@@ -95,14 +97,14 @@ public class HealthCheckBehavior<TRequest, TResponse>(
                     
                     // Perform periodic health assessments
                     var now = UtcNow;
-                    if ((now - lastHealthCheck).TotalSeconds >= options.HealthCheckIntervalSeconds)
+                    if ((now - lastHealthCheck).TotalSeconds >= _options.HealthCheckIntervalSeconds)
                     {
                         await PerformHealthCheckAsync(healthMetrics, producerToken);
                         lastHealthCheck = now;
                     }
                     
                     // Handle memory pressure if configured
-                    if (options.AutoTriggerGarbageCollection)
+                    if (_options.AutoTriggerGarbageCollection)
                     {
                         await HandleMemoryPressureAsync(healthMetrics);
                     }
@@ -189,7 +191,7 @@ public class HealthCheckBehavior<TRequest, TResponse>(
         
         // Check for critical issues that require immediate attention
         var recentWarnings = metrics.HealthWarnings
-            .Where(w => w.Timestamp > UtcNow.AddSeconds(-options.HealthCheckIntervalSeconds * 2))
+            .Where(w => w.Timestamp > UtcNow.AddSeconds(-_options.HealthCheckIntervalSeconds * 2))
             .ToList();
         
         // Report critical warnings
@@ -202,7 +204,7 @@ public class HealthCheckBehavior<TRequest, TResponse>(
         }
         
         // Log detailed health information if configured
-        if (options.IncludeDetailedMemoryStats)
+        if (_options.IncludeDetailedMemoryStats)
         {
             await LogDetailedMemoryStatsAsync(metrics);
         }
@@ -216,12 +218,12 @@ public class HealthCheckBehavior<TRequest, TResponse>(
     private void CheckForStall(StreamHealthMetrics metrics, StallState state, CancellationToken cancellationToken)
     {
         HealthWarning warning;
-        lock (state)
+        lock (state.Gate)
         {
             var lastItemTime = metrics.LastItemTime;
             var idle = UtcNow - lastItemTime;
             if (metrics.TotalItems == 0
-                || idle < TimeSpan.FromSeconds(options.StallDetectionThresholdSeconds)
+                || idle < TimeSpan.FromSeconds(_options.StallDetectionThresholdSeconds)
                 || state.ReportedFor == lastItemTime)
             {
                 return;
@@ -240,7 +242,7 @@ public class HealthCheckBehavior<TRequest, TResponse>(
             metrics.HealthStatus = (StreamHealthStatus)Math.Max((int)metrics.HealthStatus, (int)StreamHealthStatus.Warning);
 
             logger.LogWarning("Stream {CorrelationId} has stalled: no items for {IdleSeconds} seconds (threshold {ThresholdSeconds}s)",
-                metrics.CorrelationId, Math.Round(idle.TotalSeconds, 1), options.StallDetectionThresholdSeconds);
+                metrics.CorrelationId, Math.Round(idle.TotalSeconds, 1), _options.StallDetectionThresholdSeconds);
         }
 
         _ = ReportStallAsync(metrics, warning, cancellationToken);
@@ -262,6 +264,9 @@ public class HealthCheckBehavior<TRequest, TResponse>(
     /// <summary>Per-stream state of the stall-detection timer.</summary>
     private sealed class StallState
     {
+        /// <summary>Serializes the stall check between overlapping timer callbacks.</summary>
+        public Lock Gate { get; } = new();
+
         /// <summary>Last-item time of the stall that was already reported.</summary>
         public DateTime? ReportedFor { get; set; }
     }
@@ -276,7 +281,7 @@ public class HealthCheckBehavior<TRequest, TResponse>(
         var memoryBeforeCollection = metrics.CurrentMemoryUsage;
         var memoryGrowth = memoryBeforeCollection - metrics.StartMemoryUsage;
         
-        if (memoryGrowth > options.MemoryGrowthThresholdBytes)
+        if (memoryGrowth > _options.MemoryGrowthThresholdBytes)
         {
             logger.LogWarning("High memory usage detected for stream {CorrelationId}: {MemoryGrowthMB}MB growth. Triggering garbage collection",
                 metrics.CorrelationId, memoryGrowth / 1_000_000);

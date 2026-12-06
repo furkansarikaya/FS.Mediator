@@ -1,3 +1,4 @@
+using FS.Mediator.Internal;
 namespace FS.Mediator.Features.Timeout.Models.Options;
 
 /// <summary>
@@ -29,4 +30,19 @@ public class TimeoutOptions
     /// Defaults to 30 seconds, which works well for most web application operations.
     /// </summary>
     public TimeSpan DefaultTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Throws when <see cref="DefaultTimeout"/> is negative or longer than a timer supports (about 49.7 days): the
+    /// cancellation timer would throw on every request. <see cref="System.Threading.Timeout.InfiniteTimeSpan"/> is
+    /// accepted and means "no time limit"; zero is accepted and times every request out at once.
+    /// </summary>
+    internal void Validate()
+    {
+        if (DefaultTimeout == System.Threading.Timeout.InfiniteTimeSpan) return;
+        OptionGuard.NotNegative(DefaultTimeout, nameof(DefaultTimeout),
+            "Timeout DefaultTimeout must be zero or greater (or Timeout.InfiniteTimeSpan for no limit).");
+        if (DefaultTimeout > OptionGuard.MaxTimerDelay)
+            throw new ArgumentOutOfRangeException(nameof(DefaultTimeout), DefaultTimeout,
+                "Timeout DefaultTimeout must not exceed uint.MaxValue - 1 milliseconds (about 49.7 days); use Timeout.InfiniteTimeSpan for no limit.");
+    }
 }

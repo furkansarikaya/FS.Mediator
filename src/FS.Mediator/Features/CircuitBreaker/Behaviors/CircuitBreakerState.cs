@@ -12,7 +12,7 @@ namespace FS.Mediator.Features.CircuitBreaker.Behaviors;
 public class CircuitBreakerState
 {
     private readonly CircuitBreakerOptions _options;
-    private readonly object _stateLock = new();
+    private readonly Lock _stateLock = new();
     private readonly ConcurrentQueue<RequestResult> _requestHistory = new();
     
     private CircuitState _currentState = CircuitState.Closed;

@@ -126,11 +126,13 @@ public static class ServiceCollectionExtensions
     /// <param name="configureOptions">Optional configuration action to customize retry behavior.
     /// If not provided, sensible defaults are used (3 retries with exponential backoff).</param>
     /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The configured options contain an invalid value.</exception>
     public static IServiceCollection AddRetryBehavior(this IServiceCollection services, 
         Action<RetryPolicyOptions>? configureOptions = null)
     {
         var options = new RetryPolicyOptions();
         configureOptions?.Invoke(options);
+        options.Validate();
         
         services.AddSingleton(options);
         return services.AddPipelineBehavior(typeof(RetryBehavior<,>));
@@ -204,11 +206,13 @@ public static class ServiceCollectionExtensions
     /// <param name="services">The service collection to add the behavior to.</param>
     /// <param name="configureOptions">Optional configuration action to customize circuit breaker behavior.</param>
     /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The configured options contain an invalid value.</exception>
     public static IServiceCollection AddCircuitBreakerBehavior(this IServiceCollection services, 
         Action<CircuitBreakerOptions>? configureOptions = null)
     {
         var options = new CircuitBreakerOptions();
         configureOptions?.Invoke(options);
+        options.Validate();
         
         services.AddSingleton(options);
         return services.AddPipelineBehavior(typeof(CircuitBreakerBehavior<,>));
@@ -289,9 +293,12 @@ public static class ServiceCollectionExtensions
     /// <param name="services">The service collection to add the behavior to.</param>
     /// <param name="warningThresholdMs">The threshold in milliseconds for logging performance warnings. Default is 500ms.</param>
     /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="warningThresholdMs"/> is negative.</exception>
     public static IServiceCollection AddPerformanceBehavior(this IServiceCollection services, int warningThresholdMs = 500)
     {
-        services.AddSingleton(new PerformanceBehaviorOptions { WarningThresholdMs = warningThresholdMs });
+        var options = new PerformanceBehaviorOptions { WarningThresholdMs = warningThresholdMs };
+        options.Validate();
+        services.AddSingleton(options);
         return services.AddPipelineBehavior(typeof(PerformanceBehavior<,>));
     }
 
@@ -323,12 +330,14 @@ public static class ServiceCollectionExtensions
     /// <param name="services">The service collection to add the behavior to.</param>
     /// <param name="configureOptions">Optional configuration action to customize health monitoring behavior.</param>
     /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The configured options contain an invalid value.</exception>
     public static IServiceCollection AddStreamingHealthCheckBehavior(this IServiceCollection services,
         Action<HealthCheckBehaviorOptions>? configureOptions = null)
     {
         // Create and configure health check options
         var options = new HealthCheckBehaviorOptions();
         configureOptions?.Invoke(options);
+        options.Validate();
         
         // Register the configured options as a singleton so all behavior instances share the same configuration
         services.AddSingleton(options);
@@ -356,6 +365,7 @@ public static class ServiceCollectionExtensions
     /// <param name="configureOptions">Optional configuration action to customize health monitoring behavior.</param>
     /// <param name="reporterLifetime">The service lifetime for the health reporter (default is Scoped).</param>
     /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The configured options contain an invalid value.</exception>
     public static IServiceCollection AddStreamingHealthCheckBehavior<THealthReporter>(
         this IServiceCollection services,
         Action<HealthCheckBehaviorOptions>? configureOptions = null,
@@ -365,6 +375,7 @@ public static class ServiceCollectionExtensions
         // Configure health check options
         var options = new HealthCheckBehaviorOptions();
         configureOptions?.Invoke(options);
+        options.Validate();
         services.AddSingleton(options);
         
         // Register the custom health reporter with specified lifetime
@@ -390,6 +401,7 @@ public static class ServiceCollectionExtensions
     /// <param name="configureOptions">Optional configuration action to customize health monitoring behavior.</param>
     /// <param name="reporterLifetime">The service lifetime for the health reporter (default is Scoped).</param>
     /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The configured options contain an invalid value.</exception>
     public static IServiceCollection AddStreamingHealthCheckBehavior(
         this IServiceCollection services,
         Func<IServiceProvider, IStreamHealthReporter> healthReporterFactory,
@@ -399,6 +411,7 @@ public static class ServiceCollectionExtensions
         // Configure health check options
         var options = new HealthCheckBehaviorOptions();
         configureOptions?.Invoke(options);
+        options.Validate();
         services.AddSingleton(options);
         
         // Register the health reporter using the factory
@@ -521,11 +534,13 @@ public static class ServiceCollectionExtensions
     /// <param name="services">The service collection to add the behavior to.</param>
     /// <param name="configureOptions">Optional configuration action to customize logging behavior.</param>
     /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The configured options contain an invalid value.</exception>
     public static IServiceCollection AddStreamingLoggingBehavior(this IServiceCollection services,
         Action<StreamingLoggingOptions>? configureOptions = null)
     {
         var options = new StreamingLoggingOptions();
         configureOptions?.Invoke(options);
+        options.Validate();
         
         services.AddSingleton(options);
         return services.AddStreamingPipelineBehavior(typeof(StreamingLoggingBehavior<,>));
@@ -549,11 +564,13 @@ public static class ServiceCollectionExtensions
     /// <param name="services">The service collection to add the behavior to.</param>
     /// <param name="configureOptions">Optional configuration action to customize retry behavior.</param>
     /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The configured options contain an invalid value.</exception>
     public static IServiceCollection AddStreamingRetryBehavior(this IServiceCollection services,
         Action<StreamingRetryOptions>? configureOptions = null)
     {
         var options = new StreamingRetryOptions();
         configureOptions?.Invoke(options);
+        options.Validate();
         
         services.AddSingleton(options);
         return services.AddStreamingPipelineBehavior(typeof(StreamingRetryBehavior<,>));
@@ -576,11 +593,13 @@ public static class ServiceCollectionExtensions
     /// <param name="services">The service collection to add the behavior to.</param>
     /// <param name="configureOptions">Optional configuration action to customize circuit breaker behavior.</param>
     /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The configured options contain an invalid value.</exception>
     public static IServiceCollection AddStreamingCircuitBreakerBehavior(this IServiceCollection services,
         Action<StreamingCircuitBreakerOptions>? configureOptions = null)
     {
         var options = new StreamingCircuitBreakerOptions();
         configureOptions?.Invoke(options);
+        options.Validate();
         
         services.AddSingleton(options);
         return services.AddStreamingPipelineBehavior(typeof(StreamingCircuitBreakerBehavior<,>));
@@ -603,11 +622,13 @@ public static class ServiceCollectionExtensions
     /// <param name="services">The service collection to add the behavior to.</param>
     /// <param name="configureOptions">Optional configuration action to customize performance monitoring.</param>
     /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The configured options contain an invalid value.</exception>
     public static IServiceCollection AddStreamingPerformanceBehavior(this IServiceCollection services,
         Action<StreamingPerformanceOptions>? configureOptions = null)
     {
         var options = new StreamingPerformanceOptions();
         configureOptions?.Invoke(options);
+        options.Validate();
         
         services.AddSingleton(options);
         return services.AddStreamingPipelineBehavior(typeof(StreamingPerformanceBehavior<,>));
@@ -683,11 +704,13 @@ public static class ServiceCollectionExtensions
     /// <param name="services">The service collection to add the behavior to.</param>
     /// <param name="configureOptions">Optional configuration action to customize resource management behavior.</param>
     /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The configured options contain an invalid value.</exception>
     public static IServiceCollection AddResourceManagementBehavior(this IServiceCollection services,
         Action<ResourceManagementOptions>? configureOptions = null)
     {
         var options = new ResourceManagementOptions();
         configureOptions?.Invoke(options);
+        options.Validate();
         
         services.AddSingleton(options);
         return services.AddPipelineBehavior(typeof(ResourceManagementBehavior<,>));
@@ -775,11 +798,13 @@ public static class ServiceCollectionExtensions
     /// <param name="services">The service collection to add the behavior to.</param>
     /// <param name="configureOptions">Optional configuration action to customize streaming resource management.</param>
     /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The configured options contain an invalid value.</exception>
     public static IServiceCollection AddStreamingResourceManagementBehavior(this IServiceCollection services,
         Action<StreamingResourceManagementOptions>? configureOptions = null)
     {
         var options = new StreamingResourceManagementOptions();
         configureOptions?.Invoke(options);
+        options.Validate();
         
         services.AddSingleton(options);
         return services.AddStreamingPipelineBehavior(typeof(StreamingResourceManagementBehavior<,>));
@@ -1167,11 +1192,13 @@ public static class ServiceCollectionExtensions
     /// <param name="services">The service collection to add the behavior to.</param>
     /// <param name="configureOptions">Optional configuration to set the timeout duration. Default is 30 seconds.</param>
     /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The configured options contain an invalid value.</exception>
     public static IServiceCollection AddTimeoutBehavior(this IServiceCollection services,
         Action<TimeoutOptions>? configureOptions = null)
     {
         var options = new TimeoutOptions();
         configureOptions?.Invoke(options);
+        options.Validate();
 
         services.AddSingleton(options);
         return services.AddPipelineBehavior(typeof(TimeoutBehavior<,>));
@@ -1239,11 +1266,13 @@ public static class ServiceCollectionExtensions
     /// <param name="services">The service collection to add the behavior to.</param>
     /// <param name="configureOptions">Optional configuration to set the timeout duration. Default is 30 seconds.</param>
     /// <returns>The service collection for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The configured options contain an invalid value.</exception>
     public static IServiceCollection AddStreamingTimeoutBehavior(this IServiceCollection services,
         Action<StreamingTimeoutOptions>? configureOptions = null)
     {
         var options = new StreamingTimeoutOptions();
         configureOptions?.Invoke(options);
+        options.Validate();
 
         services.AddSingleton(options);
         return services.AddStreamingPipelineBehavior(typeof(StreamingTimeoutBehavior<,>));

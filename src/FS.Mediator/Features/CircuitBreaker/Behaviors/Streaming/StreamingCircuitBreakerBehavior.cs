@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using FS.Mediator.Features.CircuitBreaker.Models.Enums;
@@ -28,8 +29,7 @@ public class StreamingCircuitBreakerBehavior<TRequest, TResponse> : IStreamPipel
     private readonly TimeProvider _timeProvider;
     
     // Static state shared across all instances for this request type
-    private static readonly Dictionary<Type, StreamingCircuitBreakerState> CircuitStates = new();
-    private static readonly object StateLock = new();
+    private static readonly ConcurrentDictionary<Type, StreamingCircuitBreakerState> CircuitStates = new();
 
     /// <summary>
     /// Initializes a new instance of the <see cref="StreamingCircuitBreakerBehavior{TRequest, TResponse}"/> class.
@@ -45,7 +45,7 @@ public class StreamingCircuitBreakerBehavior<TRequest, TResponse> : IStreamPipel
         TimeProvider? timeProvider = null)
     {
         _logger = logger;
-        _options = options;
+        _options = OptionGuard.Validated(options, static o => o.Validate());
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
@@ -59,17 +59,7 @@ public class StreamingCircuitBreakerBehavior<TRequest, TResponse> : IStreamPipel
         var requestName = requestType.Name;
         
         // Get or create circuit breaker state for this request type
-        StreamingCircuitBreakerState circuitState;
-        lock (StateLock)
-        {
-            if (!CircuitStates.TryGetValue(requestType, out var existingState))
-            {
-                existingState = new StreamingCircuitBreakerState(_options, _timeProvider);
-                CircuitStates[requestType] = existingState;
-            }
-
-            circuitState = existingState;
-        }
+        var circuitState = CircuitStates.GetOrAdd(requestType, _ => new StreamingCircuitBreakerState(_options, _timeProvider));
 
         // Check circuit breaker state before starting stream
         if (!circuitState.ShouldAllowStream())

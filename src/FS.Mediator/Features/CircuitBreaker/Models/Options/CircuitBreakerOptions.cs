@@ -1,3 +1,4 @@
+using FS.Mediator.Internal;
 namespace FS.Mediator.Features.CircuitBreaker.Models.Options;
 
 /// <summary>
@@ -54,4 +55,28 @@ public class CircuitBreakerOptions
     /// service health issues.
     /// </summary>
     public Func<Exception, bool> ShouldCountAsFailure { get; set; } = _ => true;
+
+    /// <summary>
+    /// Throws for values the circuit cannot work with: a <see cref="FailureThresholdPercentage"/> outside (0, 100] or
+    /// NaN (0 trips on successes, above 100 or NaN never trips), a negative <see cref="MinimumThroughput"/>, a zero or
+    /// negative <see cref="SamplingDuration"/> (results expire at once, so the circuit never trips), a negative
+    /// <see cref="DurationOfBreak"/>, a <see cref="TrialRequestCount"/> below 1, or a null
+    /// <see cref="ShouldCountAsFailure"/>.
+    /// </summary>
+    internal void Validate()
+    {
+        if (!(FailureThresholdPercentage > 0 && FailureThresholdPercentage <= 100))
+            throw new ArgumentOutOfRangeException(nameof(FailureThresholdPercentage), FailureThresholdPercentage,
+                "Circuit breaker FailureThresholdPercentage must be greater than 0 and at most 100.");
+        OptionGuard.AtLeast(MinimumThroughput, 0, nameof(MinimumThroughput),
+            "Circuit breaker MinimumThroughput must be zero or greater.");
+        OptionGuard.Positive(SamplingDuration, nameof(SamplingDuration),
+            "Circuit breaker SamplingDuration must be greater than zero.");
+        OptionGuard.NotNegative(DurationOfBreak, nameof(DurationOfBreak),
+            "Circuit breaker DurationOfBreak must be zero or greater.");
+        OptionGuard.AtLeast(TrialRequestCount, 1, nameof(TrialRequestCount),
+            "Circuit breaker TrialRequestCount must be at least 1.");
+        OptionGuard.NotNull(ShouldCountAsFailure, nameof(ShouldCountAsFailure),
+            "Circuit breaker ShouldCountAsFailure must not be null.");
+    }
 }

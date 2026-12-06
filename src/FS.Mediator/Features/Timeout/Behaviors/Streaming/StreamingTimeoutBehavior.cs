@@ -47,7 +47,7 @@ public class StreamingTimeoutBehavior<TRequest, TResponse>(
     where TRequest : IStreamRequest<TResponse>
 {
     private readonly ILogger<StreamingTimeoutBehavior<TRequest, TResponse>> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-    private readonly StreamingTimeoutOptions _options = options ?? throw new ArgumentNullException(nameof(options));
+    private readonly StreamingTimeoutOptions _options = OptionGuard.Validated(options, static o => o.Validate());
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
     /// <inheritdoc />

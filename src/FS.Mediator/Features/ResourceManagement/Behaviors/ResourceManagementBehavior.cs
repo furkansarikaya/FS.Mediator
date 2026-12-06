@@ -1,3 +1,4 @@
+using FS.Mediator.Internal;
 using System.Collections.Concurrent;
 using System.Runtime;
 using FS.Mediator.Features.RequestHandling.Core;
@@ -35,11 +36,11 @@ public class ResourceManagementBehavior<TRequest, TResponse>(
     where TRequest : notnull
 {
     private readonly ILogger<ResourceManagementBehavior<TRequest, TResponse>> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-    private readonly ResourceManagementOptions _options = options ?? throw new ArgumentNullException(nameof(options));
+    private readonly ResourceManagementOptions _options = OptionGuard.Validated(options, static o => o.Validate());
     
     // Static monitoring state shared across all instances to track global resource usage
     private static readonly ConcurrentDictionary<string, ResourceMonitoringSession> ActiveSessions = new();
-    private static readonly object GlobalMonitoringLock = new();
+    private static readonly Lock GlobalMonitoringLock = new();
     // Null until the first resource check starts the maintenance clock
     private static DateTime? LastGlobalCleanup;
 

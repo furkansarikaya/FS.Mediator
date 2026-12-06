@@ -1,3 +1,4 @@
+using FS.Mediator.Internal;
 using System.Runtime;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
@@ -42,7 +43,7 @@ public class StreamingResourceManagementBehavior<TRequest, TResponse>(
     where TRequest : IStreamRequest<TResponse>
 {
     private readonly ILogger<StreamingResourceManagementBehavior<TRequest, TResponse>> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-    private readonly StreamingResourceManagementOptions _options = options ?? throw new ArgumentNullException(nameof(options));
+    private readonly StreamingResourceManagementOptions _options = OptionGuard.Validated(options, static o => o.Validate());
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     private readonly IGarbageCollector _gc = garbageCollector ?? SystemGarbageCollector.Instance;
 

@@ -1,3 +1,4 @@
+using FS.Mediator.Internal;
 using FS.Mediator.Features.Retry.Models.Enums;
 
 namespace FS.Mediator.Features.Retry.Models.Options;
@@ -67,5 +68,24 @@ public class RetryPolicyOptions
                exception.Message.Contains("timeout", StringComparison.OrdinalIgnoreCase);
         // Generally, don't retry business logic exceptions or validation errors
         // These are likely permanent failures that won't be fixed by retrying
+    }
+
+    /// <summary>
+    /// Throws for values the behavior cannot work with: a negative <see cref="MaxRetryAttempts"/> (the handler would
+    /// never run), a negative <see cref="InitialDelay"/> (the delay throws or, at -1 ms, waits forever), a zero or
+    /// negative <see cref="MaxTotalRetryTime"/> (silently disables every retry) or a null
+    /// <see cref="ShouldRetryPredicate"/>. An undefined <see cref="Strategy"/> is accepted and falls back to
+    /// <see cref="InitialDelay"/>.
+    /// </summary>
+    internal void Validate()
+    {
+        OptionGuard.AtLeast(MaxRetryAttempts, 0, nameof(MaxRetryAttempts),
+            "Retry MaxRetryAttempts must be zero or greater (0 = no retries).");
+        OptionGuard.NotNegative(InitialDelay, nameof(InitialDelay),
+            "Retry InitialDelay must be zero or greater.");
+        OptionGuard.Positive(MaxTotalRetryTime, nameof(MaxTotalRetryTime),
+            "Retry MaxTotalRetryTime must be greater than zero; a zero budget would stop every retry.");
+        OptionGuard.NotNull(ShouldRetryPredicate, nameof(ShouldRetryPredicate),
+            "Retry ShouldRetryPredicate must not be null.");
     }
 }

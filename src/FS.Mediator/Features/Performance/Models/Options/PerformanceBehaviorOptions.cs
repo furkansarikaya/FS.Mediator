@@ -1,3 +1,4 @@
+using FS.Mediator.Internal;
 namespace FS.Mediator.Features.Performance.Models.Options;
 
 /// <summary>
@@ -10,4 +11,13 @@ public class PerformanceBehaviorOptions
     /// Default is 500ms.
     /// </summary>
     public int WarningThresholdMs { get; set; } = 500;
+
+    /// <summary>
+    /// Throws when <see cref="WarningThresholdMs"/> is negative (every request would be reported as slow).
+    /// </summary>
+    internal void Validate()
+    {
+        OptionGuard.AtLeast(WarningThresholdMs, 0, nameof(WarningThresholdMs),
+            "Performance WarningThresholdMs must be zero or greater.");
+    }
 }

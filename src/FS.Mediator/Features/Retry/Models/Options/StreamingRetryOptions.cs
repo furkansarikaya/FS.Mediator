@@ -1,3 +1,4 @@
+using FS.Mediator.Internal;
 using FS.Mediator.Features.Retry.Models.Enums;
 
 namespace FS.Mediator.Features.Retry.Models.Options;
@@ -71,13 +72,18 @@ public class StreamingRetryOptions
     public Func<Exception, bool> ShouldRetryPredicate { get; set; } = DefaultShouldRetryPredicate;
     
     /// <summary>
-    /// Gets or sets the retry strategy for resuming streams.
-    /// 
-    /// - RestartFromBeginning: Always restart the entire stream (safest, but potentially expensive)
-    /// - ResumeFromLastPosition: Try to resume from where the stream failed (efficient, but requires handler support)
-    /// 
-    /// Default is RestartFromBeginning because it's the safest option.
-    /// ResumeFromLastPosition requires your stream handlers to support positioning/seeking.
+    /// Gets or sets what the consumer receives when a failed stream is retried. Either way the upstream stream
+    /// (handler and inner behaviors) runs again from its start; no handler support for seeking is involved.
+    ///
+    /// - <see cref="StreamingRetryStrategy.RestartFromBeginning"/>: every item of the new run is passed on. Items the
+    ///   consumer already received before the failure are received again, so the consumer sees duplicates.
+    /// - <see cref="StreamingRetryStrategy.ResumeFromLastPosition"/>: the first N items of the new run are dropped,
+    ///   N being the number of items already passed to the consumer, so the consumer sees each position once.
+    ///   This is correct only when the stream produces the same items in the same order on every run; otherwise
+    ///   items are lost or the wrong ones are dropped. The upstream still re-produces the skipped items, so this
+    ///   saves the consumer the duplicates, not the upstream the work.
+    ///
+    /// Default is RestartFromBeginning (unchanged behavior; consumers must tolerate duplicates).
     /// </summary>
     public StreamingRetryStrategy ResumeStrategy { get; set; } = StreamingRetryStrategy.RestartFromBeginning;
     
@@ -104,5 +110,24 @@ public class StreamingRetryOptions
         // Don't retry business logic exceptions, validation errors, or argument exceptions
         // These are likely permanent failures that won't be fixed by retrying
         return false;
+    }
+
+    /// <summary>
+    /// Throws for values the behavior cannot work with: a negative <see cref="MaxRetryAttempts"/> (the stream would
+    /// end empty without running), a negative <see cref="InitialDelay"/> (the delay throws or, at -1 ms, waits
+    /// forever), a zero or negative <see cref="MaxTotalRetryTime"/> (every retry fails at once), or a null
+    /// <see cref="ShouldRetryPredicate"/>. Undefined strategy values are accepted: they fall back to
+    /// <see cref="InitialDelay"/> and <see cref="StreamingRetryStrategy.RestartFromBeginning"/>.
+    /// </summary>
+    internal void Validate()
+    {
+        OptionGuard.AtLeast(MaxRetryAttempts, 0, nameof(MaxRetryAttempts),
+            "Streaming retry MaxRetryAttempts must be zero or greater (0 = no retries).");
+        OptionGuard.NotNegative(InitialDelay, nameof(InitialDelay),
+            "Streaming retry InitialDelay must be zero or greater.");
+        OptionGuard.Positive(MaxTotalRetryTime, nameof(MaxTotalRetryTime),
+            "Streaming retry MaxTotalRetryTime must be greater than zero; a zero budget would fail every retry.");
+        OptionGuard.NotNull(ShouldRetryPredicate, nameof(ShouldRetryPredicate),
+            "Streaming retry ShouldRetryPredicate must not be null.");
     }
 }

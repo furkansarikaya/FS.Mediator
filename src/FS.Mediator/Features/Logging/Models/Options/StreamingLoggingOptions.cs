@@ -1,3 +1,4 @@
+using FS.Mediator.Internal;
 namespace FS.Mediator.Features.Logging.Models.Options;
 
 /// <summary>
@@ -37,4 +38,16 @@ public class StreamingLoggingOptions
     /// Disable this in high-frequency scenarios where the logging overhead becomes significant.
     /// </summary>
     public bool LogDetailedMetrics { get; set; } = true;
+
+    /// <summary>
+    /// Throws when <see cref="LogProgressEveryNItems"/> or <see cref="LogProgressEveryNSeconds"/> is negative
+    /// (0 is the documented way to turn that kind of progress logging off).
+    /// </summary>
+    internal void Validate()
+    {
+        OptionGuard.AtLeast(LogProgressEveryNItems, 0, nameof(LogProgressEveryNItems),
+            "Streaming logging LogProgressEveryNItems must be zero (disabled) or greater.");
+        OptionGuard.AtLeast(LogProgressEveryNSeconds, 0, nameof(LogProgressEveryNSeconds),
+            "Streaming logging LogProgressEveryNSeconds must be zero (disabled) or greater.");
+    }
 }

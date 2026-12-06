@@ -1,3 +1,4 @@
+using FS.Mediator.Internal;
 using System.Collections.Concurrent;
 using FS.Mediator.Features.CircuitBreaker.Exceptions;
 using FS.Mediator.Features.CircuitBreaker.Models.Enums;
@@ -26,7 +27,7 @@ public class CircuitBreakerBehavior<TRequest, TResponse>(
     where TRequest : IRequest<TResponse>
 {
     private readonly ILogger<CircuitBreakerBehavior<TRequest, TResponse>> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-    private readonly CircuitBreakerOptions _options = options ?? throw new ArgumentNullException(nameof(options));
+    private readonly CircuitBreakerOptions _options = OptionGuard.Validated(options, static o => o.Validate());
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     
     // Static concurrent dictionary to maintain circuit breaker state per request type

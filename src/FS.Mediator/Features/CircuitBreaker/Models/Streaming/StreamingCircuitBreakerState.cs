@@ -15,7 +15,7 @@ public class StreamingCircuitBreakerState(StreamingCircuitBreakerOptions options
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     private DateTime UtcNow => _timeProvider.GetUtcNow().UtcDateTime;
 
-    private readonly object _stateLock = new();
+    private readonly Lock _stateLock = new();
     private readonly Queue<StreamingOperationResult> _streamHistory = new();
     
     private CircuitState _currentState = CircuitState.Closed;

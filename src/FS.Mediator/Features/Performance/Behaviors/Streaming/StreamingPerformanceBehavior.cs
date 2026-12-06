@@ -36,7 +36,7 @@ public class StreamingPerformanceBehavior<TRequest, TResponse> : IStreamPipeline
         TimeProvider? timeProvider = null)
     {
         _logger = logger;
-        _options = options;
+        _options = OptionGuard.Validated(options, static o => o.Validate());
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
 

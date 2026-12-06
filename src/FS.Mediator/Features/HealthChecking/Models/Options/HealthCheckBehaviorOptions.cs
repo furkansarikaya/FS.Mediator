@@ -1,3 +1,4 @@
+using FS.Mediator.Internal;
 namespace FS.Mediator.Features.HealthChecking.Models.Options;
 
 /// <summary>
@@ -58,4 +59,26 @@ public class HealthCheckBehaviorOptions
     /// Default: false - only enable for troubleshooting scenarios.
     /// </summary>
     public bool IncludeDetailedMemoryStats { get; set; } = false;
+
+    /// <summary>
+    /// Throws for values the health checks cannot work with: a negative <see cref="HealthCheckIntervalSeconds"/>
+    /// (0 = check on every item), a <see cref="StallDetectionThresholdSeconds"/> below 1 (every pause would be a
+    /// stall), a negative <see cref="MemoryGrowthThresholdBytes"/> (always warns), a negative or NaN
+    /// <see cref="MinimumThroughputItemsPerSecond"/> (never warns), or a <see cref="MaximumErrorRate"/> outside
+    /// [0, 1] or NaN (a rate above 1 never warns, a negative one warns on the first error).
+    /// </summary>
+    internal void Validate()
+    {
+        OptionGuard.AtLeast(HealthCheckIntervalSeconds, 0, nameof(HealthCheckIntervalSeconds),
+            "Health check HealthCheckIntervalSeconds must be zero (check on every item) or greater.");
+        OptionGuard.AtLeast(StallDetectionThresholdSeconds, 1, nameof(StallDetectionThresholdSeconds),
+            "Health check StallDetectionThresholdSeconds must be at least 1.");
+        OptionGuard.AtLeast(MemoryGrowthThresholdBytes, 0, nameof(MemoryGrowthThresholdBytes),
+            "Health check MemoryGrowthThresholdBytes must be zero or greater.");
+        OptionGuard.NotNegative(MinimumThroughputItemsPerSecond, nameof(MinimumThroughputItemsPerSecond),
+            "Health check MinimumThroughputItemsPerSecond must be zero or greater.");
+        if (!(MaximumErrorRate is >= 0 and <= 1))
+            throw new ArgumentOutOfRangeException(nameof(MaximumErrorRate), MaximumErrorRate,
+                "Health check MaximumErrorRate is a fraction and must be between 0 and 1.");
+    }
 }

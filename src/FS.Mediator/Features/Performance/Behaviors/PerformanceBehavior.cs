@@ -1,3 +1,4 @@
+using FS.Mediator.Internal;
 using FS.Mediator.Features.Performance.Models.Options;
 using FS.Mediator.Features.RequestHandling.Core;
 using Microsoft.Extensions.Logging;
@@ -19,7 +20,7 @@ public class PerformanceBehavior<TRequest, TResponse>(
     : IPipelineBehavior<TRequest, TResponse> where TRequest : notnull
 {
     private readonly ILogger<PerformanceBehavior<TRequest, TResponse>> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-    private readonly PerformanceBehaviorOptions _options = options ?? throw new ArgumentNullException(nameof(options));
+    private readonly PerformanceBehaviorOptions _options = OptionGuard.Validated(options, static o => o.Validate());
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
     /// <inheritdoc />

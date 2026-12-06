@@ -1,3 +1,4 @@
+using FS.Mediator.Internal;
 using FS.Mediator.Features.RequestHandling.Core;
 using FS.Mediator.Features.Retry.Models.Enums;
 using FS.Mediator.Features.Retry.Models.Options;
@@ -32,7 +33,7 @@ public class RetryBehavior<TRequest, TResponse>(
     where TRequest : IRequest<TResponse>
 {
     private readonly ILogger<RetryBehavior<TRequest, TResponse>> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-    private readonly RetryPolicyOptions _options = options ?? throw new ArgumentNullException(nameof(options));
+    private readonly RetryPolicyOptions _options = OptionGuard.Validated(options, static o => o.Validate());
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     private readonly Random _random = random ?? new Random(); // Used for jitter calculation
 

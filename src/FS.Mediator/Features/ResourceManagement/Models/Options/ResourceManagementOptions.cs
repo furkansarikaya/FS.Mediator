@@ -1,3 +1,4 @@
+using FS.Mediator.Internal;
 using FS.Mediator.Features.ResourceManagement.Models.Enums;
 
 namespace FS.Mediator.Features.ResourceManagement.Models.Options;
@@ -123,4 +124,19 @@ public class ResourceManagementOptions
     /// - Notify monitoring systems
     /// </summary>
     public Action<ResourcePressureContext>? CustomCleanupAction { get; set; }
+
+    /// <summary>
+    /// Throws when <see cref="MaxMemoryThresholdBytes"/> or <see cref="MemoryGrowthRateThresholdBytesPerSecond"/> is
+    /// negative (every check would report pressure) or <see cref="MonitoringIntervalSeconds"/> is negative
+    /// (0 = check on every item).
+    /// </summary>
+    internal void Validate()
+    {
+        OptionGuard.AtLeast(MaxMemoryThresholdBytes, 0, nameof(MaxMemoryThresholdBytes),
+            "Resource management MaxMemoryThresholdBytes must be zero or greater.");
+        OptionGuard.AtLeast(MemoryGrowthRateThresholdBytesPerSecond, 0, nameof(MemoryGrowthRateThresholdBytesPerSecond),
+            "Resource management MemoryGrowthRateThresholdBytesPerSecond must be zero or greater.");
+        OptionGuard.AtLeast(MonitoringIntervalSeconds, 0, nameof(MonitoringIntervalSeconds),
+            "Resource management MonitoringIntervalSeconds must be zero (check on every item) or greater.");
+    }
 }

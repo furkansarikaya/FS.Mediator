@@ -42,6 +42,7 @@ public class StreamingLoggingBehavior<TRequest, TResponse> : IStreamPipelineBeha
     {
         _logger = logger;
         _options = options ?? new StreamingLoggingOptions();
+        _options.Validate();
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
 

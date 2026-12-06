@@ -1,3 +1,4 @@
+using FS.Mediator.Internal;
 using FS.Mediator.Features.RequestHandling.Core;
 using FS.Mediator.Features.Timeout.Exceptions;
 using FS.Mediator.Features.Timeout.Models.Options;
@@ -41,7 +42,7 @@ public class TimeoutBehavior<TRequest, TResponse>(
     where TRequest : IRequest<TResponse>
 {
     private readonly ILogger<TimeoutBehavior<TRequest, TResponse>> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-    private readonly TimeoutOptions _options = options ?? throw new ArgumentNullException(nameof(options));
+    private readonly TimeoutOptions _options = OptionGuard.Validated(options, static o => o.Validate());
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
     /// <inheritdoc />
