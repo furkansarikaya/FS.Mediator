@@ -1155,10 +1155,10 @@ public static class ServiceCollectionExtensions
     ///
     /// Think of this as a chess clock for your requests. Each request gets a fixed
     /// amount of time to complete, and when the clock runs out, the request is
-    /// cancelled with a <see cref="Timeout.Exceptions.MediatorTimeoutException"/>
+    /// cancelled with a <see cref="FS.Mediator.Features.Timeout.Exceptions.MediatorTimeoutException"/>
     /// that includes the request type and configured timeout for diagnostics.
     ///
-    /// The behavior uses <see cref="CancellationTokenSource.CreateLinkedTokenSource"/>
+    /// The behavior uses <see cref="CancellationTokenSource.CreateLinkedTokenSource(CancellationToken, CancellationToken)"/>
     /// to combine the caller's cancellation with the timeout, ensuring both are respected.
     /// Only timeout-caused cancellations are wrapped; caller-initiated cancellations
     /// propagate as normal <see cref="OperationCanceledException"/>.

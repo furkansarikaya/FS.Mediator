@@ -2,14 +2,14 @@
 
     <PropertyGroup>
         <!-- Target Framework Configuration -->
-        <TargetFramework>net10.0</TargetFramework>
+        <TargetFramework>net11.0</TargetFramework>
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
         <LangVersion>latest</LangVersion>
 
         <!-- Package Information -->
         <PackageId>FS.Mediator</PackageId>
-        <Version>10.0.5</Version>
+        <Version>11.0.0</Version>
         <Authors>Furkan Sarıkaya</Authors>
         <Company>Furkan Sarıkaya</Company>
         <Product>FS.Mediator</Product>
@@ -30,9 +30,14 @@
 
         <!-- Package Release Notes -->
         <PackageReleaseNotes>
-            Version 10.0.2 - Cross-Cutting Concerns Release
+            Version 11.0.0 - .NET 11 Release
 
-            New Features:
+            Breaking Changes:
+            • Targets net11.0 only. Projects on .NET 10 should keep using FS.Mediator 10.0.x.
+            • Microsoft.Extensions.DependencyInjection.Abstractions and Microsoft.Extensions.Logging.Abstractions
+              are no longer package dependencies; they are part of the .NET 11 shared framework.
+
+            Previous Features (10.0.2 - Cross-Cutting Concerns):
             • Request Validation: IValidator&lt;T&gt; interface with severity levels, structured errors, and streaming support
             • Centralized Exception Handling: IExceptionHandler&lt;TRequest, TResponse, TException&gt; with recovery responses
             • Timeout Management: Request/stream timeout enforcement with presets (QuickResponse, Standard, LongRunning, Batch, ExternalApi)
@@ -59,18 +64,16 @@
         <!-- Assembly Information -->
         <AssemblyTitle>FS.Mediator</AssemblyTitle>
         <AssemblyDescription>Advanced mediator library with streaming and resilience patterns</AssemblyDescription>
-        <Copyright>Copyright © 2025 Furkan Sarıkaya</Copyright>
+        <Copyright>Copyright © 2026 Furkan Sarıkaya</Copyright>
 
         <!-- Optional: Strong naming for enterprise scenarios -->
         <!-- <SignAssembly>true</SignAssembly> -->
         <!-- <AssemblyOriginatorKeyFile>key.snk</AssemblyOriginatorKeyFile> -->
     </PropertyGroup>
 
-    <!-- Package Dependencies -->
-    <ItemGroup>
-        <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.5" />
-        <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.5" />
-    </ItemGroup>
+    <!-- Package Dependencies:
+         Microsoft.Extensions.DependencyInjection.Abstractions and Microsoft.Extensions.Logging.Abstractions
+         ship in the Microsoft.NETCore.App shared framework starting with .NET 11, so no PackageReference is needed. -->
 
     <!-- Include README in package -->
     <ItemGroup>
@@ -84,13 +87,13 @@
 
     <!-- Analyzer and Code Quality -->
     <ItemGroup>
-        <PackageReference Include="Microsoft.CodeAnalysis.Analyzers" Version="5.3.0" PrivateAssets="all" />
-        <PackageReference Include="Microsoft.CodeAnalysis.NetAnalyzers" Version="10.0.201" PrivateAssets="all" />
+        <PackageReference Include="Microsoft.CodeAnalysis.Analyzers" Version="5.12.0" PrivateAssets="all" />
+        <PackageReference Include="Microsoft.CodeAnalysis.NetAnalyzers" Version="11.0.100" PrivateAssets="all" />
     </ItemGroup>
 
     <!-- Development Dependencies (not included in package) -->
     <ItemGroup>
-        <PackageReference Include="Microsoft.SourceLink.GitHub" Version="10.0.201" PrivateAssets="All" />
+        <PackageReference Include="Microsoft.SourceLink.GitHub" Version="11.0.100" PrivateAssets="All" />
     </ItemGroup>
 
     <!-- Compiler Configuration for Performance -->

@@ -12,6 +12,27 @@ flowchart TD
 
 ## Version Compatibility
 
+Since 9.0 the major version of FS.Mediator matches the .NET version it targets.
+
+| FS.Mediator | Target framework | Highlights |
+|-------------|------------------|------------|
+| 11.x        | `net11.0`        | .NET 11, no external package dependencies |
+| 10.x        | `net10.0`        | Validation, exception handling, timeout, pre/post processors |
+| 9.x         | `net9.0`         | Streaming, resilience behaviors, health checks |
+
+## Upgrading from 10.x to 11.0
+
+1. **Move your project to .NET 11** (`<TargetFramework>net11.0</TargetFramework>`). FS.Mediator 11.x targets `net11.0` only;
+   if you stay on .NET 10, keep using FS.Mediator 10.x (`Version="10.*"`).
+2. **Update the package**: `dotnet add package FS.Mediator --version 11.0.0`.
+3. **Dependencies**: `Microsoft.Extensions.DependencyInjection.Abstractions` and
+   `Microsoft.Extensions.Logging.Abstractions` are part of the .NET 11 shared framework, so FS.Mediator no longer
+   brings them in as package dependencies. If your own project references these packages explicitly, the .NET 11 SDK
+   reports NU1510 and you can remove those references.
+4. **No API changes**: handler, behavior and configuration APIs are unchanged from 10.x.
+
+### Version 3.x and earlier
+
 | Version | .NET Core | .NET 5+ | Features |
 |---------|-----------|---------|----------|
 | v1.x    | 3.1+   |      | Basic Mediator |

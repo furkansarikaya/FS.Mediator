@@ -30,6 +30,19 @@ FS.Mediator bridges this gap by providing **everything you need in one cohesive 
 dotnet add package FS.Mediator
 ```
 
+### Supported Frameworks
+
+The major version of FS.Mediator follows the .NET version it targets:
+
+| FS.Mediator | Target framework | Notes |
+|-------------|------------------|-------|
+| 11.x        | `net11.0`        | Current line. No external package dependencies. |
+| 10.x        | `net10.0`        | Use on .NET 10 (LTS): `dotnet add package FS.Mediator --version 10.*` |
+| 9.x         | `net9.0`         | Use on .NET 9. |
+
+> On .NET 10, pin the 10.x line (`<PackageReference Include="FS.Mediator" Version="10.*" />`).
+> A plain `dotnet add package FS.Mediator` picks the latest version, which requires .NET 11.
+
 ### Basic Setup
 
 ```csharp

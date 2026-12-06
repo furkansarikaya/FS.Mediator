@@ -18,7 +18,7 @@ namespace FS.Mediator.Features.Timeout.Exceptions;
 /// - Implementing request-type-specific fallback strategies in exception handlers
 /// - Building retry policies that increase timeout for known slow operations
 ///
-/// The timeout behavior uses <see cref="System.Threading.CancellationTokenSource.CreateLinkedTokenSource"/>
+/// The timeout behavior uses <see cref="System.Threading.CancellationTokenSource.CreateLinkedTokenSource(System.Threading.CancellationToken, System.Threading.CancellationToken)"/>
 /// to combine the caller's token with a timeout token. This ensures that both
 /// explicit cancellation and timeout are respected, and the resulting
 /// <see cref="OperationCanceledException"/> is only wrapped in this exception

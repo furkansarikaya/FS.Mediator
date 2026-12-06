@@ -49,11 +49,13 @@ public class StreamingCircuitBreakerBehavior<TRequest, TResponse> : IStreamPipel
         StreamingCircuitBreakerState circuitState;
         lock (StateLock)
         {
-            if (!CircuitStates.TryGetValue(requestType, out circuitState))
+            if (!CircuitStates.TryGetValue(requestType, out var existingState))
             {
-                circuitState = new StreamingCircuitBreakerState(_options);
-                CircuitStates[requestType] = circuitState;
+                existingState = new StreamingCircuitBreakerState(_options);
+                CircuitStates[requestType] = existingState;
             }
+
+            circuitState = existingState;
         }
 
         // Check circuit breaker state before starting stream
